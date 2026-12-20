@@ -1,0 +1,969 @@
+import 'dart:async';
+import 'dart:math' as math;
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter_blue_plus/flutter_blue_plus.dart';
+import 'package:queimai/core/ble/ble_device_store.dart';
+import 'package:queimai/core/ble/ble_models.dart';
+import 'package:queimai/core/ble/ble_uuids.dart';
+import 'package:queimai/core/ble/ftms_control.dart';
+import 'package:queimai/core/ble/ftms_parser.dart';
+import 'package:queimai/core/ble/heart_rate_parser.dart';
+
+/// Central Bluetooth LE manager for FTMS smart trainers (0x1826 / 0x2AD2)
+/// and Heart Rate monitors (0x180D / 0x2A37), plus a built-in realistic
+/// ride simulator for testing without hardware.
+class BleManager extends ChangeNotifier {
+  BleManager({BleDeviceStore? store}) : _store = store ?? BleDeviceStore();
+
+  static const Duration _packetStaleTimeout = Duration(seconds: 3);
+  static const Duration _reconnectInterval = Duration(seconds: 3);
+  static const int _maxReconnectAttempts = 10;
+
+  final BleDeviceStore _store;
+
+  bool _initialized = false;
+  bool _bleSupported = false;
+  BluetoothAdapterState _adapterState = BluetoothAdapterState.unknown;
+  bool _isScanning = false;
+  bool _scanAllDevices = false;
+  String? _lastError;
+
+  final Map<String, BluetoothDevice> _discoveredRawDevices = {};
+  final Map<String, DiscoveredBleDevice> _discoveredDevices = {};
+
+  SavedBleDevice? _lastTrainer;
+  SavedBleDevice? _lastHeartRate;
+
+  BluetoothDevice? _trainerDevice;
+  String? _connectedTrainerName;
+  BleConnectionStatus _trainerStatus = BleConnectionStatus.disconnected;
+  bool _trainerManualDisconnect = false;
+  int _trainerReconnectAttempts = 0;
+  Timer? _trainerReconnectTimer;
+  StreamSubscription<BluetoothConnectionState>? _trainerStateSub;
+  StreamSubscription<List<int>>? _trainerDataSub;
+  BluetoothCharacteristic? _controlPointChar;
+  StreamSubscription<List<int>>? _controlPointSub;
+  Completer<FtmsControlResponse>? _pendingControlResponse;
+  bool _hasControlGranted = false;
+
+  bool _ergEnabled = false;
+  int _ergTargetPowerW = 150;
+  bool _ergBusy = false;
+  String? _ergStatusMessage;
+  Timer? _ergSendDebounceTimer;
+
+  BluetoothDevice? _hrDevice;
+  String? _connectedHrName;
+  BleConnectionStatus _hrStatus = BleConnectionStatus.disconnected;
+  bool _hrManualDisconnect = false;
+  int _hrReconnectAttempts = 0;
+  Timer? _hrReconnectTimer;
+  StreamSubscription<BluetoothConnectionState>? _hrStateSub;
+  StreamSubscription<List<int>>? _hrDataSub;
+
+  IndoorBikeData? _latestBikeData;
+  HeartRateData? _latestHeartRateData;
+  DateTime? _lastTrainerPacketAt;
+  DateTime? _lastHrPacketAt;
+  Timer? _stalenessTimer;
+
+  bool _simulatorActive = false;
+  Timer? _simulatorTimer;
+  int _simulatorTick = 0;
+  double _simulatorDistanceMeters = 0;
+  int _simulatorBasePowerW = 175;
+
+  StreamSubscription<BluetoothAdapterState>? _adapterSub;
+  StreamSubscription<bool>? _scanningSub;
+  StreamSubscription<List<ScanResult>>? _scanResultsSub;
+
+  final StreamController<IndoorBikeData> _bikeDataController =
+      StreamController<IndoorBikeData>.broadcast();
+  final StreamController<HeartRateData> _hrDataController =
+      StreamController<HeartRateData>.broadcast();
+
+  bool get initialized => _initialized;
+  bool get bleSupported => _bleSupported;
+  BluetoothAdapterState get adapterState => _adapterState;
+  bool get isBluetoothOn => _adapterState == BluetoothAdapterState.on;
+  bool get isScanning => _isScanning;
+  bool get scanAllDevices => _scanAllDevices;
+  String? get lastError => _lastError;
+
+  SavedBleDevice? get lastTrainer => _lastTrainer;
+  SavedBleDevice? get lastHeartRate => _lastHeartRate;
+
+  BleConnectionStatus get trainerStatus => _trainerStatus;
+  BleConnectionStatus get heartRateStatus => _hrStatus;
+  String? get connectedTrainerName => _connectedTrainerName;
+  String? get connectedHeartRateName => _connectedHrName;
+
+  bool get isTrainerConnected =>
+      _trainerStatus == BleConnectionStatus.connected;
+  bool get isHeartRateConnected => _hrStatus == BleConnectionStatus.connected;
+  bool get isSimulatorActive => _simulatorActive;
+  int get simulatorBasePowerW => _simulatorBasePowerW;
+
+  /// Whether the connected trainer (or simulator) supports FTMS Control Point
+  /// (`0x2AD9`) for ERG target power control.
+  bool get supportsErgControl =>
+      _simulatorActive || (_controlPointChar != null && isTrainerConnected);
+
+  /// Optional ERG mode (seguir potência alvo) — disabled by default.
+  bool get ergEnabled => _ergEnabled;
+  int get ergTargetPowerW => _ergTargetPowerW;
+  bool get ergBusy => _ergBusy;
+  String? get ergStatusMessage => _ergStatusMessage;
+
+  IndoorBikeData? get latestBikeData => _latestBikeData;
+  HeartRateData? get latestHeartRateData => _latestHeartRateData;
+
+  /// Stream of parsed FTMS Indoor Bike Data packets (including staleness zeroes).
+  Stream<IndoorBikeData> get bikeDataStream => _bikeDataController.stream;
+
+  /// Stream of parsed Heart Rate Measurement packets.
+  Stream<HeartRateData> get heartRateStream => _hrDataController.stream;
+
+  /// Discovered BLE peripherals sorted by FTMS/HR match first, then RSSI.
+  List<DiscoveredBleDevice> get discoveredDevices {
+    final list = _discoveredDevices.values.toList();
+    list.sort((a, b) {
+      final aKnown = (a.isFtms || a.isHeartRate) ? 1 : 0;
+      final bKnown = (b.isFtms || b.isHeartRate) ? 1 : 0;
+      if (aKnown != bKnown) return bKnown.compareTo(aKnown);
+      return b.rssi.compareTo(a.rssi);
+    });
+    return list;
+  }
+
+  /// Initializes BLE listeners, loads saved devices, and optionally attempts
+  /// to reconnect the last known trainer immediately.
+  Future<void> initialize({bool autoReconnectLast = false}) async {
+    if (_initialized) return;
+    _initialized = true;
+
+    _lastTrainer = await _store.loadLastTrainer();
+    _lastHeartRate = await _store.loadLastHeartRate();
+
+    _stalenessTimer ??= Timer.periodic(
+      const Duration(seconds: 1),
+      (_) => _checkStaleness(),
+    );
+
+    try {
+      _bleSupported = await FlutterBluePlus.isSupported;
+      if (_bleSupported) {
+        _adapterState = FlutterBluePlus.adapterStateNow;
+        _adapterSub = FlutterBluePlus.adapterState.listen((state) {
+          _adapterState = state;
+          if (state != BluetoothAdapterState.on && _isScanning) {
+            _isScanning = false;
+          }
+          notifyListeners();
+        });
+
+        _scanningSub = FlutterBluePlus.isScanning.listen((scanning) {
+          _isScanning = scanning;
+          notifyListeners();
+        });
+
+        _scanResultsSub = FlutterBluePlus.scanResults.listen(_onScanResults);
+      }
+    } catch (e) {
+      _bleSupported = false;
+      _lastError = 'Bluetooth indisponível neste dispositivo.';
+    }
+
+    notifyListeners();
+
+    if (autoReconnectLast &&
+        _bleSupported &&
+        _adapterState == BluetoothAdapterState.on &&
+        _lastTrainer != null) {
+      unawaited(reconnectLastTrainer());
+    }
+  }
+
+  void setScanAllDevices(bool value) {
+    if (_scanAllDevices == value) return;
+    _scanAllDevices = value;
+    notifyListeners();
+  }
+
+  void clearError() {
+    if (_lastError == null) return;
+    _lastError = null;
+    notifyListeners();
+  }
+
+  /// Starts BLE scan for FTMS trainers (0x1826) and Heart Rate straps (0x180D).
+  Future<void> startScan({
+    Duration timeout = const Duration(seconds: 12),
+  }) async {
+    _lastError = null;
+    if (!_bleSupported) {
+      _lastError = 'Bluetooth LE não é suportado neste dispositivo.';
+      notifyListeners();
+      return;
+    }
+    if (_adapterState != BluetoothAdapterState.on) {
+      _lastError = 'Ative o Bluetooth do aparelho para buscar sensores.';
+      notifyListeners();
+      return;
+    }
+
+    _discoveredDevices.clear();
+    _discoveredRawDevices.clear();
+    notifyListeners();
+
+    try {
+      await FlutterBluePlus.stopScan();
+      await FlutterBluePlus.startScan(
+        withServices: _scanAllDevices
+            ? const []
+            : [BleUuids.ftmsService, BleUuids.heartRateService],
+        timeout: timeout,
+      );
+    } catch (e) {
+      _lastError = 'Não foi possível iniciar a busca Bluetooth: $e';
+      notifyListeners();
+    }
+  }
+
+  Future<void> stopScan() async {
+    if (!_bleSupported) return;
+    try {
+      await FlutterBluePlus.stopScan();
+    } catch (_) {
+      // Ignore stop scan errors if already stopped.
+    }
+  }
+
+  void _onScanResults(List<ScanResult> results) {
+    var changed = false;
+    for (final result in results) {
+      final device = result.device;
+      final id = device.remoteId.str;
+      final advName = result.advertisementData.advName.trim();
+      final platformName = device.platformName.trim();
+      final resolvedName = advName.isNotEmpty
+          ? advName
+          : (platformName.isNotEmpty ? platformName : '');
+
+      final serviceUuids = result.advertisementData.serviceUuids;
+      final isFtms = serviceUuids.contains(BleUuids.ftmsService);
+      final isHeartRate = serviceUuids.contains(BleUuids.heartRateService);
+
+      if (!_scanAllDevices && !isFtms && !isHeartRate) {
+        continue;
+      }
+      if (_scanAllDevices && resolvedName.isEmpty && !isFtms && !isHeartRate) {
+        continue;
+      }
+
+      final displayName = resolvedName.isNotEmpty
+          ? resolvedName
+          : (isFtms
+                ? 'Rolo FTMS ($id)'
+                : (isHeartRate ? 'Cinta Cardíaca ($id)' : 'Dispositivo $id'));
+
+      _discoveredRawDevices[id] = device;
+      _discoveredDevices[id] = DiscoveredBleDevice(
+        id: id,
+        name: displayName,
+        rssi: result.rssi,
+        isFtms: isFtms,
+        isHeartRate: isHeartRate,
+      );
+      changed = true;
+    }
+
+    if (changed) {
+      notifyListeners();
+    }
+  }
+
+  /// Connects to a discovered device as an FTMS trainer.
+  Future<bool> connectTrainerById(String deviceId, {String? name}) async {
+    stopSimulator();
+    _lastError = null;
+    _trainerManualDisconnect = false;
+    _trainerReconnectTimer?.cancel();
+    _trainerReconnectAttempts = 0;
+
+    final device =
+        _discoveredRawDevices[deviceId] ?? BluetoothDevice.fromId(deviceId);
+    final label = name ??
+        _discoveredDevices[deviceId]?.name ??
+        (device.platformName.isNotEmpty ? device.platformName : 'Rolo FTMS');
+
+    return _connectTrainerDevice(device, label);
+  }
+
+  /// Reconnects to the last remembered FTMS trainer.
+  Future<bool> reconnectLastTrainer() async {
+    final saved = _lastTrainer;
+    if (saved == null) return false;
+    return connectTrainerById(saved.id, name: saved.name);
+  }
+
+  Future<bool> _connectTrainerDevice(
+    BluetoothDevice device,
+    String label,
+  ) async {
+    await stopScan();
+    await _cleanupTrainerSubscriptions();
+
+    _trainerDevice = device;
+    _connectedTrainerName = label;
+    _trainerStatus = BleConnectionStatus.connecting;
+    notifyListeners();
+
+    try {
+      await device.connect(
+        autoConnect: false,
+        timeout: const Duration(seconds: 10),
+      );
+
+      final services = await device.discoverServices();
+      final ftmsService = services
+          .where((s) => s.uuid == BleUuids.ftmsService)
+          .firstOrNull;
+
+      if (ftmsService == null) {
+        await device.disconnect();
+        _trainerStatus = BleConnectionStatus.disconnected;
+        _connectedTrainerName = null;
+        _lastError =
+            '$label não expõe o serviço FTMS (0x1826). Verifique se é um rolo compatível.';
+        notifyListeners();
+        return false;
+      }
+
+      final indoorBikeChar = ftmsService.characteristics
+          .where((c) => c.uuid == BleUuids.indoorBikeData)
+          .firstOrNull;
+
+      if (indoorBikeChar == null) {
+        await device.disconnect();
+        _trainerStatus = BleConnectionStatus.disconnected;
+        _connectedTrainerName = null;
+        _lastError =
+            '$label não possui a característica Indoor Bike Data (0x2AD2).';
+        notifyListeners();
+        return false;
+      }
+
+      await indoorBikeChar.setNotifyValue(true);
+      _trainerDataSub = indoorBikeChar.onValueReceived.listen(
+        _onRawIndoorBikeData,
+      );
+
+      // Optional FTMS Control Point (0x2AD9) for ERG mode.
+      final controlPointChar = ftmsService.characteristics
+          .where((c) => c.uuid == BleUuids.ftmsControlPoint)
+          .firstOrNull;
+      if (controlPointChar != null) {
+        _controlPointChar = controlPointChar;
+        _hasControlGranted = false;
+        try {
+          await controlPointChar.setNotifyValue(true);
+          _controlPointSub = controlPointChar.onValueReceived.listen(
+            _onControlPointIndication,
+          );
+        } catch (_) {
+          // Some trainers allow writes even if indicate subscription throws.
+        }
+      }
+
+      _trainerStateSub = device.connectionState.listen((state) {
+        if (state == BluetoothConnectionState.disconnected &&
+            !_trainerManualDisconnect) {
+          _scheduleTrainerReconnect(device, label);
+        }
+      });
+
+      _trainerStatus = BleConnectionStatus.connected;
+      _trainerReconnectAttempts = 0;
+      _lastTrainer = SavedBleDevice(
+        id: device.remoteId.str,
+        name: label,
+        kind: BleSensorKind.trainer,
+      );
+      await _store.saveLastTrainer(id: device.remoteId.str, name: label);
+      notifyListeners();
+
+      // Re-apply ERG mode automatically if user had it enabled.
+      if (_ergEnabled && _controlPointChar != null) {
+        unawaited(_applyErgTargetToTrainer());
+      }
+      return true;
+    } catch (e) {
+      _trainerStatus = BleConnectionStatus.disconnected;
+      _lastError = 'Falha ao conectar em $label: $e';
+      notifyListeners();
+      return false;
+    }
+  }
+
+  void _scheduleTrainerReconnect(BluetoothDevice device, String label) {
+    if (_trainerManualDisconnect || _simulatorActive) return;
+
+    _trainerDataSub?.cancel();
+    _trainerDataSub = null;
+    _trainerStatus = BleConnectionStatus.reconnecting;
+    _emitZeroBikeData();
+    notifyListeners();
+
+    _trainerReconnectTimer?.cancel();
+    _trainerReconnectTimer = Timer(_reconnectInterval, () async {
+      if (_trainerManualDisconnect || _simulatorActive) return;
+      if (_trainerReconnectAttempts >= _maxReconnectAttempts) {
+        _trainerStatus = BleConnectionStatus.disconnected;
+        _lastError = 'Conexão com $label perdida. Toque para reconectar.';
+        notifyListeners();
+        return;
+      }
+      _trainerReconnectAttempts += 1;
+      final ok = await _connectTrainerDevice(device, label);
+      if (!ok && !_trainerManualDisconnect && !_simulatorActive) {
+        _scheduleTrainerReconnect(device, label);
+      }
+    });
+  }
+
+  Future<void> disconnectTrainer() async {
+    _trainerManualDisconnect = true;
+    _trainerReconnectTimer?.cancel();
+    await _cleanupTrainerSubscriptions();
+
+    final device = _trainerDevice;
+    _trainerDevice = null;
+    if (device != null) {
+      try {
+        await device.disconnect();
+      } catch (_) {}
+    }
+
+    _trainerStatus = BleConnectionStatus.disconnected;
+    _connectedTrainerName = null;
+    _latestBikeData = null;
+    _lastTrainerPacketAt = null;
+    notifyListeners();
+  }
+
+  Future<void> _cleanupTrainerSubscriptions() async {
+    await _trainerDataSub?.cancel();
+    _trainerDataSub = null;
+    await _trainerStateSub?.cancel();
+    _trainerStateSub = null;
+    await _controlPointSub?.cancel();
+    _controlPointSub = null;
+    _controlPointChar = null;
+    _hasControlGranted = false;
+    _pendingControlResponse = null;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Optional ERG Mode via FTMS Control Point (0x2AD9) or Simulator
+  // ---------------------------------------------------------------------------
+
+  /// Enables or disables optional ERG mode ("seguir potência").
+  Future<void> setErgEnabled(bool enabled) async {
+    if (_ergEnabled == enabled) return;
+    _ergEnabled = enabled;
+    _ergStatusMessage = null;
+    notifyListeners();
+
+    if (_simulatorActive) {
+      if (enabled) {
+        _simulatorBasePowerW = _ergTargetPowerW;
+        _ergStatusMessage = 'ERG ativo no simulador: $_ergTargetPowerW W';
+      } else {
+        _ergStatusMessage = null;
+      }
+      notifyListeners();
+      return;
+    }
+
+    if (!isTrainerConnected) {
+      if (enabled) {
+        _ergStatusMessage =
+            'ERG pré-ativado ($_ergTargetPowerW W) — será enviado ao conectar o rolo.';
+        notifyListeners();
+      }
+      return;
+    }
+
+    if (_controlPointChar == null) {
+      _ergStatusMessage =
+          'Este rolo não expõe Control Point FTMS (0x2AD9) para modo ERG.';
+      notifyListeners();
+      return;
+    }
+
+    if (enabled) {
+      await _applyErgTargetToTrainer();
+    } else {
+      await _releaseErgFromTrainer();
+    }
+  }
+
+  /// Sets the ERG target power in watts and sends it to the trainer if ERG is active.
+  Future<void> setErgTargetPower(int watts) async {
+    final clamped = watts.clamp(
+      FtmsControl.minTargetPowerW,
+      FtmsControl.maxTargetPowerW,
+    );
+    if (_ergTargetPowerW == clamped &&
+        (!_ergEnabled || _ergStatusMessage != null)) {
+      return;
+    }
+    _ergTargetPowerW = clamped;
+
+    if (_simulatorActive && _ergEnabled) {
+      _simulatorBasePowerW = clamped;
+      _ergStatusMessage = 'ERG ativo no simulador: $_ergTargetPowerW W';
+      notifyListeners();
+      return;
+    }
+
+    notifyListeners();
+
+    if (_ergEnabled && isTrainerConnected && _controlPointChar != null) {
+      _ergSendDebounceTimer?.cancel();
+      _ergSendDebounceTimer = Timer(
+        const Duration(milliseconds: 160),
+        () => unawaited(_applyErgTargetToTrainer()),
+      );
+    }
+  }
+
+  /// Nudges ERG target power up or down by [deltaW] (e.g. -10 W or +10 W).
+  Future<void> adjustErgTargetPower(int deltaW) async {
+    await setErgTargetPower(_ergTargetPowerW + deltaW);
+  }
+
+  Future<void> _applyErgTargetToTrainer() async {
+    final char = _controlPointChar;
+    if (char == null || !isTrainerConnected) return;
+
+    _ergBusy = true;
+    _ergStatusMessage = 'Enviando alvo de $_ergTargetPowerW W...';
+    notifyListeners();
+
+    try {
+      if (!_hasControlGranted) {
+        final reqRes = await _writeControlCommand(
+          char,
+          FtmsControl.requestControl(),
+        );
+        if (reqRes != null && !reqRes.isSuccess) {
+          _ergStatusMessage =
+              'Rolo recusou controle FTMS: ${reqRes.result.message}';
+          return;
+        }
+        _hasControlGranted = true;
+        // Start/Resume helps trainers like ThinkRider/Wahoo engage ERG immediately.
+        await _writeControlCommand(char, FtmsControl.startOrResume());
+      }
+
+      final targetRes = await _writeControlCommand(
+        char,
+        FtmsControl.setTargetPower(_ergTargetPowerW),
+      );
+
+      if (targetRes == null || targetRes.isSuccess) {
+        _ergStatusMessage = 'ERG ativo: seguindo $_ergTargetPowerW W';
+      } else {
+        _ergStatusMessage =
+            'Falha ao definir $_ergTargetPowerW W: ${targetRes.result.message}';
+      }
+    } catch (e) {
+      _ergStatusMessage = 'Erro ao enviar comando ERG: $e';
+    } finally {
+      _ergBusy = false;
+      notifyListeners();
+    }
+  }
+
+  Future<void> _releaseErgFromTrainer() async {
+    final char = _controlPointChar;
+    if (char == null || !isTrainerConnected) return;
+
+    _ergBusy = true;
+    notifyListeners();
+    try {
+      await _writeControlCommand(char, FtmsControl.reset());
+      _hasControlGranted = false;
+      _ergStatusMessage = null;
+    } catch (_) {
+      _ergStatusMessage = null;
+    } finally {
+      _ergBusy = false;
+      notifyListeners();
+    }
+  }
+
+  Future<FtmsControlResponse?> _writeControlCommand(
+    BluetoothCharacteristic char,
+    Uint8List payload,
+  ) async {
+    final completer = Completer<FtmsControlResponse>();
+    _pendingControlResponse = completer;
+
+    await char.write(payload, withoutResponse: false);
+
+    try {
+      return await completer.future.timeout(const Duration(milliseconds: 1800));
+    } on TimeoutException {
+      return null;
+    } finally {
+      if (identical(_pendingControlResponse, completer)) {
+        _pendingControlResponse = null;
+      }
+    }
+  }
+
+  void _onControlPointIndication(List<int> rawBytes) {
+    final parsed = FtmsControl.parseResponse(rawBytes);
+    if (parsed == null) return;
+    final pending = _pendingControlResponse;
+    if (pending != null && !pending.isCompleted) {
+      pending.complete(parsed);
+    }
+  }
+
+  /// Connects to a discovered device as a Heart Rate monitor (0x180D / 0x2A37).
+  Future<bool> connectHeartRateById(String deviceId, {String? name}) async {
+    _lastError = null;
+    _hrManualDisconnect = false;
+    _hrReconnectTimer?.cancel();
+    _hrReconnectAttempts = 0;
+
+    final device =
+        _discoveredRawDevices[deviceId] ?? BluetoothDevice.fromId(deviceId);
+    final label = name ??
+        _discoveredDevices[deviceId]?.name ??
+        (device.platformName.isNotEmpty
+            ? device.platformName
+            : 'Cinta Cardíaca');
+
+    return _connectHeartRateDevice(device, label);
+  }
+
+  Future<bool> reconnectLastHeartRate() async {
+    final saved = _lastHeartRate;
+    if (saved == null) return false;
+    return connectHeartRateById(saved.id, name: saved.name);
+  }
+
+  Future<bool> _connectHeartRateDevice(
+    BluetoothDevice device,
+    String label,
+  ) async {
+    await stopScan();
+    await _cleanupHrSubscriptions();
+
+    _hrDevice = device;
+    _connectedHrName = label;
+    _hrStatus = BleConnectionStatus.connecting;
+    notifyListeners();
+
+    try {
+      await device.connect(
+        autoConnect: false,
+        timeout: const Duration(seconds: 10),
+      );
+
+      final services = await device.discoverServices();
+      final hrService = services
+          .where((s) => s.uuid == BleUuids.heartRateService)
+          .firstOrNull;
+
+      if (hrService == null) {
+        await device.disconnect();
+        _hrStatus = BleConnectionStatus.disconnected;
+        _connectedHrName = null;
+        _lastError = '$label não expõe o serviço Heart Rate (0x180D).';
+        notifyListeners();
+        return false;
+      }
+
+      final hrChar = hrService.characteristics
+          .where((c) => c.uuid == BleUuids.heartRateMeasurement)
+          .firstOrNull;
+
+      if (hrChar == null) {
+        await device.disconnect();
+        _hrStatus = BleConnectionStatus.disconnected;
+        _connectedHrName = null;
+        _lastError =
+            '$label não possui a característica Heart Rate Measurement (0x2A37).';
+        notifyListeners();
+        return false;
+      }
+
+      await hrChar.setNotifyValue(true);
+      _hrDataSub = hrChar.onValueReceived.listen(_onRawHeartRateData);
+
+      _hrStateSub = device.connectionState.listen((state) {
+        if (state == BluetoothConnectionState.disconnected &&
+            !_hrManualDisconnect) {
+          _scheduleHrReconnect(device, label);
+        }
+      });
+
+      _hrStatus = BleConnectionStatus.connected;
+      _hrReconnectAttempts = 0;
+      _lastHeartRate = SavedBleDevice(
+        id: device.remoteId.str,
+        name: label,
+        kind: BleSensorKind.heartRate,
+      );
+      await _store.saveLastHeartRate(id: device.remoteId.str, name: label);
+      notifyListeners();
+      return true;
+    } catch (e) {
+      _hrStatus = BleConnectionStatus.disconnected;
+      _lastError = 'Falha ao conectar na cinta $label: $e';
+      notifyListeners();
+      return false;
+    }
+  }
+
+  void _scheduleHrReconnect(BluetoothDevice device, String label) {
+    if (_hrManualDisconnect || _simulatorActive) return;
+
+    _hrDataSub?.cancel();
+    _hrDataSub = null;
+    _hrStatus = BleConnectionStatus.reconnecting;
+    notifyListeners();
+
+    _hrReconnectTimer?.cancel();
+    _hrReconnectTimer = Timer(_reconnectInterval, () async {
+      if (_hrManualDisconnect || _simulatorActive) return;
+      if (_hrReconnectAttempts >= _maxReconnectAttempts) {
+        _hrStatus = BleConnectionStatus.disconnected;
+        notifyListeners();
+        return;
+      }
+      _hrReconnectAttempts += 1;
+      final ok = await _connectHeartRateDevice(device, label);
+      if (!ok && !_hrManualDisconnect && !_simulatorActive) {
+        _scheduleHrReconnect(device, label);
+      }
+    });
+  }
+
+  Future<void> disconnectHeartRate() async {
+    _hrManualDisconnect = true;
+    _hrReconnectTimer?.cancel();
+    await _cleanupHrSubscriptions();
+
+    final device = _hrDevice;
+    _hrDevice = null;
+    if (device != null) {
+      try {
+        await device.disconnect();
+      } catch (_) {}
+    }
+
+    _hrStatus = BleConnectionStatus.disconnected;
+    _connectedHrName = null;
+    _latestHeartRateData = null;
+    _lastHrPacketAt = null;
+    notifyListeners();
+  }
+
+  Future<void> _cleanupHrSubscriptions() async {
+    await _hrDataSub?.cancel();
+    _hrDataSub = null;
+    await _hrStateSub?.cancel();
+    _hrStateSub = null;
+  }
+
+  void _onRawIndoorBikeData(List<int> bytes) {
+    final parsed = FtmsParser.parseIndoorBikeData(bytes);
+    if (parsed == null) return;
+
+    _lastTrainerPacketAt = parsed.timestamp;
+    _latestBikeData = parsed;
+    _bikeDataController.add(parsed);
+
+    // Some trainers relay heart rate inside 0x2AD2 when no dedicated HR strap is connected.
+    if (parsed.heartRateBpm != null &&
+        parsed.heartRateBpm! > 0 &&
+        !isHeartRateConnected) {
+      final relayedHr = HeartRateData(
+        bpm: parsed.heartRateBpm!,
+        sensorContactSupported: false,
+        sensorContactDetected: false,
+        timestamp: parsed.timestamp,
+      );
+      _lastHrPacketAt = parsed.timestamp;
+      _latestHeartRateData = relayedHr;
+      _hrDataController.add(relayedHr);
+    }
+
+    notifyListeners();
+  }
+
+  void _onRawHeartRateData(List<int> bytes) {
+    final parsed = HeartRateParser.parse(bytes);
+    if (parsed == null) return;
+
+    _lastHrPacketAt = parsed.timestamp;
+    _latestHeartRateData = parsed;
+    _hrDataController.add(parsed);
+    notifyListeners();
+  }
+
+  void _checkStaleness() {
+    final now = DateTime.now();
+    var changed = false;
+
+    if (isTrainerConnected && _lastTrainerPacketAt != null) {
+      final elapsed = now.difference(_lastTrainerPacketAt!);
+      final currentPower = _latestBikeData?.instantaneousPowerW ?? 0;
+      final currentCadence = _latestBikeData?.instantaneousCadenceRpm ?? 0;
+      final currentSpeed = _latestBikeData?.instantaneousSpeedKmh ?? 0;
+      if (elapsed > _packetStaleTimeout &&
+          (currentPower != 0 || currentCadence != 0 || currentSpeed != 0)) {
+        _emitZeroBikeData(now: now);
+        changed = true;
+      }
+    }
+
+    if (isHeartRateConnected && _lastHrPacketAt != null) {
+      final elapsed = now.difference(_lastHrPacketAt!);
+      if (elapsed > const Duration(seconds: 5) &&
+          _latestHeartRateData != null) {
+        _latestHeartRateData = null;
+        changed = true;
+      }
+    }
+
+    if (changed) {
+      notifyListeners();
+    }
+  }
+
+  void _emitZeroBikeData({DateTime? now}) {
+    final zero = IndoorBikeData.zero(timestamp: now);
+    _latestBikeData = zero;
+    _bikeDataController.add(zero);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Built-in FTMS + HR Simulator (exercises the real 0x2AD2 / 0x2A37 parsers)
+  // ---------------------------------------------------------------------------
+
+  /// Starts a realistic 1 Hz simulated trainer + HR strap so the app can be
+  /// tested end-to-end without a physical trainer nearby.
+  void startSimulator({int basePowerW = 175}) {
+    _lastError = null;
+    _simulatorActive = true;
+    _simulatorBasePowerW = _ergEnabled
+        ? _ergTargetPowerW
+        : basePowerW.clamp(50, 400);
+    _simulatorTick = 0;
+    _simulatorDistanceMeters = 0;
+    if (_ergEnabled) {
+      _ergStatusMessage = 'ERG ativo no simulador: $_ergTargetPowerW W';
+    }
+
+    _trainerManualDisconnect = true;
+    _hrManualDisconnect = true;
+    _trainerReconnectTimer?.cancel();
+    _hrReconnectTimer?.cancel();
+    _ergSendDebounceTimer?.cancel();
+
+    _trainerStatus = BleConnectionStatus.connected;
+    _connectedTrainerName = 'Simulador FTMS (Demo)';
+    _hrStatus = BleConnectionStatus.connected;
+    _connectedHrName = 'Cinta Simulada';
+
+    _simulatorTimer?.cancel();
+    _emitSimulatedPacket();
+    _simulatorTimer = Timer.periodic(
+      const Duration(seconds: 1),
+      (_) => _emitSimulatedPacket(),
+    );
+    notifyListeners();
+  }
+
+  void adjustSimulatorPower(int deltaW) {
+    if (!_simulatorActive) return;
+    _simulatorBasePowerW = (_simulatorBasePowerW + deltaW).clamp(0, 500);
+    notifyListeners();
+  }
+
+  void stopSimulator() {
+    if (!_simulatorActive) return;
+    _simulatorActive = false;
+    _simulatorTimer?.cancel();
+    _simulatorTimer = null;
+
+    _trainerStatus = BleConnectionStatus.disconnected;
+    _connectedTrainerName = null;
+    _hrStatus = BleConnectionStatus.disconnected;
+    _connectedHrName = null;
+    _latestBikeData = null;
+    _latestHeartRateData = null;
+    _lastTrainerPacketAt = null;
+    _lastHrPacketAt = null;
+    notifyListeners();
+  }
+
+  void _emitSimulatedPacket() {
+    _simulatorTick += 1;
+    final wave = math.sin(_simulatorTick * 0.25);
+    final int powerW;
+    if (_ergEnabled) {
+      // Simulate ERG mode holding tightly around target power (±2 W).
+      powerW = (_ergTargetPowerW + (wave * 2).round()).clamp(0, 1000);
+    } else {
+      powerW = _simulatorBasePowerW == 0
+          ? 0
+          : (_simulatorBasePowerW + (wave * 18).round()).clamp(0, 600);
+    }
+    final cadenceRpm = powerW == 0 ? 0.0 : (84.0 + wave * 5.0);
+    final speedKmh = powerW == 0 ? 0.0 : (16.0 + math.sqrt(powerW) * 1.25);
+    _simulatorDistanceMeters += (speedKmh / 3.6);
+
+    final ftmsBytes = FtmsParser.encodeIndoorBikeData(
+      speedKmh: speedKmh,
+      cadenceRpm: cadenceRpm,
+      totalDistanceMeters: _simulatorDistanceMeters.round(),
+      powerW: powerW,
+    );
+    _onRawIndoorBikeData(ftmsBytes);
+
+    final hrBpm = (118 + (powerW * 0.16) + (wave * 3)).round().clamp(65, 192);
+    final hrBytes = HeartRateParser.encodeBpm(hrBpm);
+    _onRawHeartRateData(hrBytes);
+  }
+
+  @override
+  void dispose() {
+    _stalenessTimer?.cancel();
+    _simulatorTimer?.cancel();
+    _trainerReconnectTimer?.cancel();
+    _hrReconnectTimer?.cancel();
+    _ergSendDebounceTimer?.cancel();
+    _adapterSub?.cancel();
+    _scanningSub?.cancel();
+    _scanResultsSub?.cancel();
+    _trainerDataSub?.cancel();
+    _trainerStateSub?.cancel();
+    _controlPointSub?.cancel();
+    _hrDataSub?.cancel();
+    _hrStateSub?.cancel();
+    _bikeDataController.close();
+    _hrDataController.close();
+    super.dispose();
+  }
+}

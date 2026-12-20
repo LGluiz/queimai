@@ -1,30 +1,107 @@
-// This is a basic Flutter widget test.
-//
-// To perform an interaction with a widget in your test, use the WidgetTester
-// utility in the flutter_test package. For example, you can send tap and scroll
-// gestures. You can also use WidgetTester to find child widgets in the widget
-// tree, read text, and verify that the values of widget properties are correct.
-
+import 'package:queimai/main.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-
-import 'package:queimai/main.dart';
+import 'package:queimai/core/ble/ble_manager.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:queimai/core/storage/treino_history_store.dart';
 
 void main() {
-  testWidgets('Counter increments smoke test', (WidgetTester tester) async {
-    // Build our app and trigger a frame.
-    await tester.pumpWidget(const MyApp());
+  testWidgets('Queimai end-to-end: simulator, ERG hold-repeat, finish -> Resumo share card, and local history without overflow', (WidgetTester tester) async {
+    SharedPreferences.setMockInitialValues({});
+    tester.view.physicalSize = const Size(375 * 3, 812 * 3);
+    tester.view.devicePixelRatio = 3.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
 
-    // Verify that our counter starts at 0.
-    expect(find.text('0'), findsOneWidget);
-    expect(find.text('1'), findsNothing);
+    final bleManager = BleManager();
+    final historyStore = TreinoHistoryStore();
+    addTearDown(bleManager.dispose);
+    addTearDown(historyStore.dispose);
 
-    // Tap the '+' icon and trigger a frame.
-    await tester.tap(find.byIcon(Icons.add));
+    await tester.pumpWidget(QueimaiApp(bleManager: bleManager, historyStore: historyStore, initializeBle: false));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Queimai'), findsOneWidget);
+    expect(find.text('Pedalar agora'), findsOneWidget);
+    expect(find.text('Conectar sensores'), findsOneWidget);
+
+    await tester.tap(find.text('Modo simulador'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Pedalando'), findsOneWidget);
+    expect(find.text('POTÊNCIA'), findsOneWidget);
+    expect(find.text('CALORIAS QUEIMADAS'), findsOneWidget);
+
+    // Open Bluetooth / Conectar screen from Pedalando AppBar
+    await tester.tap(find.byTooltip('Sensores Bluetooth'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Modo ERG (Seguir potência)'), findsOneWidget);
+
+    // Enable optional ERG mode
+    await tester.tap(find.byType(Switch).first);
+    await tester.pumpAndSettle();
+
+    expect(find.text('POTÊNCIA ALVO'), findsOneWidget);
+    expect(find.text('150 W'), findsWidgets);
+
+    // Return to Pedalando and verify live ERG control bar renders cleanly
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+
+    expect(find.text('Alvo 150 W'), findsOneWidget);
+
+    // Single tap on +10 W increments once
+    final plusButton = find.byIcon(Icons.add_rounded);
+    await tester.ensureVisible(plusButton);
+    await tester.pumpAndSettle();
+    await tester.tap(plusButton);
     await tester.pump();
+    expect(bleManager.ergTargetPowerW, 160);
 
-    // Verify that our counter has incremented.
-    expect(find.text('0'), findsNothing);
-    expect(find.text('1'), findsOneWidget);
+    // Press and hold +10 W repeats rapidly
+    final gesture = await tester.startGesture(tester.getCenter(plusButton));
+    await tester.pump(const Duration(milliseconds: 560));
+    await gesture.up();
+    await tester.pump();
+    expect(bleManager.ergTargetPowerW, greaterThanOrEqualTo(190));
+
+    // Quick tap on Finalizar must NOT finish the ride (prevents accidental taps)
+    final finishButton = find.text('Finalizar');
+    await tester.ensureVisible(finishButton);
+    await tester.pumpAndSettle();
+    await tester.tap(finishButton);
+    await tester.pump();
+    expect(find.text('Pedalando'), findsOneWidget);
+    expect(find.text('Segure 2s'), findsOneWidget);
+    expect(historyStore.treinos, isEmpty);
+
+    // Holding Finalizar for 2 seconds finishes, saves, and opens ResumoScreen
+    final holdFinish = await tester.startGesture(
+      tester.getCenter(find.text('Segure 2s')),
+    );
+    await tester.pump(const Duration(milliseconds: 150));
+    await tester.pump(const Duration(milliseconds: 2100));
+    await holdFinish.up();
+    await tester.pumpAndSettle();
+
+    expect(find.text('Treino finalizado!'), findsOneWidget);
+    expect(find.text('Compartilhar para postar'), findsOneWidget);
+    expect(historyStore.treinos, hasLength(1));
+
+    // Return to InicioScreen and verify history card updated
+    await tester.tap(find.text('Início'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Ver todos (1)'), findsOneWidget);
+
+    // Open full history screen
+    await tester.tap(find.byTooltip('Histórico'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Histórico de treinos'), findsOneWidget);
+    expect(find.text('TOTAIS ACUMULADOS'), findsOneWidget);
+
+    bleManager.stopSimulator();
   });
 }
