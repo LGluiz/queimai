@@ -26,6 +26,10 @@
 	<string>$(FLUTTER_BUILD_NUMBER)</string>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
+	<key>UIFileSharingEnabled</key>
+	<true/>
+	<key>LSSupportsOpeningDocumentsInPlace</key>
+	<true/>
 	<key>NSBluetoothAlwaysUsageDescription</key>
 	<string>O Queimai usa Bluetooth para conectar ao seu rolo inteligente (FTMS) e cinta cardíaca.</string>
 	<key>NSBluetoothPeripheralUsageDescription</key>

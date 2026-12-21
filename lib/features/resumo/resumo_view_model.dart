@@ -125,12 +125,8 @@ class ResumoViewModel extends ChangeNotifier {
         bytes: bytes,
       );
       if (chosenUri != null) {
-        if (chosenUri.scheme == 'file') {
-          final target = File.fromUri(chosenUri);
-          if (!target.existsSync()) {
-            target.writeAsBytesSync(bytes, flush: true);
-          }
-        }
+        // file_picker v13 already writes `bytes` natively on iOS, Android,
+        // macOS, Windows, and Linux; never re-open iOS File Provider URIs.
         _statusMessage = 'Arquivo .FIT salvo: $fileName';
       }
     } catch (e) {
