@@ -13,12 +13,14 @@ class RouteMapCanvas extends StatelessWidget {
     required this.position,
     this.padding = 24,
     this.showMarkers = true,
+    this.showGrid = true,
   });
 
   final RouteTrack route;
   final RoutePosition position;
   final double padding;
   final bool showMarkers;
+  final bool showGrid;
 
   @override
   Widget build(BuildContext context) {
@@ -28,6 +30,7 @@ class RouteMapCanvas extends StatelessWidget {
         position: position,
         padding: padding,
         showMarkers: showMarkers,
+        showGrid: showGrid,
       ),
       size: Size.infinite,
     );
@@ -40,17 +43,33 @@ class _RouteMapPainter extends CustomPainter {
     required this.position,
     required this.padding,
     required this.showMarkers,
+    required this.showGrid,
   });
 
   final RouteTrack route;
   final RoutePosition position;
   final double padding;
   final bool showMarkers;
+  final bool showGrid;
 
   @override
   void paint(Canvas canvas, Size size) {
     final points = route.points;
     if (points.length < 2 || size.width <= 0 || size.height <= 0) return;
+
+    // 0. Subtle tactical map grid so the circuit reads cleanly on larger canvases.
+    if (showGrid && size.width > 90 && size.height > 70) {
+      final gridPaint = Paint()
+        ..color = Colors.white.withValues(alpha: 0.04)
+        ..strokeWidth = 1.0;
+      const spacing = 36.0;
+      for (var x = spacing; x < size.width; x += spacing) {
+        canvas.drawLine(Offset(x, 0), Offset(x, size.height), gridPaint);
+      }
+      for (var y = spacing; y < size.height; y += spacing) {
+        canvas.drawLine(Offset(0, y), Offset(size.width, y), gridPaint);
+      }
+    }
 
     // 1. Project GPS (lat, lon) to aspect-corrected 2D coordinates.
     var avgLat = 0.0;
@@ -212,6 +231,8 @@ class _RouteMapPainter extends CustomPainter {
   bool shouldRepaint(covariant _RouteMapPainter oldDelegate) {
     return oldDelegate.route != route ||
         oldDelegate.position.distanceM != position.distanceM ||
-        oldDelegate.showMarkers != showMarkers;
+        oldDelegate.showMarkers != showMarkers ||
+        oldDelegate.showGrid != showGrid ||
+        oldDelegate.padding != padding;
   }
 }

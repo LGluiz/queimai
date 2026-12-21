@@ -147,11 +147,14 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Atividades'), findsOneWidget);
-    expect(find.text('Importar rota .GPX ou .FIT'), findsOneWidget);
+    expect(find.text('Importar .GPX / .FIT'), findsOneWidget);
 
-    // Launch demo route with simulator
-    final testSimBtn = find.text('Testar rota no Simulador');
-    await tester.scrollUntilVisible(testSimBtn, 200);
+    // Expand demo route accordion and launch with simulator
+    await tester.tap(find.text('Circuito Serra (6 km)'));
+    await tester.pumpAndSettle();
+
+    final testSimBtn = find.text('Simulador');
+    await tester.ensureVisible(testSimBtn);
     await tester.pumpAndSettle();
     await tester.tap(testSimBtn);
     await tester.pumpAndSettle();
@@ -159,7 +162,7 @@ void main() {
     // Page 1: Route map with compact metrics & progress
     expect(find.text('Mapa da rota'), findsOneWidget);
     expect(find.text('Dados'), findsOneWidget);
-    expect(find.text('INCLINAÇÃO'), findsOneWidget);
+    expect(find.text('INCLIN.'), findsOneWidget);
 
     // Switch to Page 2 (Dados completos) via switcher pill
     await tester.tap(find.text('Dados'));

@@ -153,11 +153,14 @@ MINUTES WATTS
     await tester.tap(find.text('Treinos (ERG)'));
     await tester.pumpAndSettle();
 
-    expect(find.text('Tiros Z4 (8× 30s / 1m30s)'), findsWidgets);
+    expect(find.text('Tiros Z4 (8× 30s / 1m30s)'), findsOneWidget);
 
-    // Start workout in simulator
-    final testSimBtn = find.text('Testar treino no Simulador');
-    await tester.scrollUntilVisible(testSimBtn, 200);
+    // Expand workout accordion and start in simulator
+    await tester.tap(find.text('Tiros Z4 (8× 30s / 1m30s)'));
+    await tester.pumpAndSettle();
+
+    final testSimBtn = find.text('Simulador');
+    await tester.ensureVisible(testSimBtn);
     await tester.pumpAndSettle();
     await tester.tap(testSimBtn);
     await tester.pumpAndSettle();
