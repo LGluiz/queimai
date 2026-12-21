@@ -124,7 +124,7 @@ void main() {
 
     await tester.tap(find.byTooltip('Excluir do histórico'));
     await tester.pumpAndSettle();
-    expect(find.text('Deseja realmente excluir este treino?'), findsOneWidget);
+    expect(find.text('Excluir treino?'), findsOneWidget);
 
     await tester.tap(find.text('Cancelar'));
     await tester.pumpAndSettle();
@@ -132,7 +132,7 @@ void main() {
 
     await tester.tap(find.byTooltip('Excluir do histórico'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Sim, excluir treino'));
+    await tester.tap(find.text('Excluir'));
     await tester.pumpAndSettle();
     expect(historyStore.treinos, isEmpty);
 
