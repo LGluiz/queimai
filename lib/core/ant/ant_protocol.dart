@@ -193,10 +193,16 @@ abstract final class AntProtocol {
     ]);
   }
 
-  /// Builds ANT+ FE-C Page 51 (`0x33`) Track Resistance at 0.00% grade to cleanly
-  /// release ERG mode back to free-ride resistance.
-  static Uint8List buildFecReleaseErg({int channel = channelFec}) {
-    // Grade = (raw * 0.01) - 200.0 -> 0.00% = 20000 = 0x4E20 (LE: 0x20, 0x4E)
+  /// Builds ANT+ FE-C Page 51 (`0x33`) Track Resistance with [gradePercent]
+  /// (`-20%` to `+25%`, resolution `0.01%` with `+200%` offset).
+  static Uint8List buildFecTrackResistance({
+    required double gradePercent,
+    double crr = 0.004,
+    int channel = channelFec,
+  }) {
+    final clampedGrade = gradePercent.clamp(-20.0, 25.0);
+    final rawGrade = ((clampedGrade + 200.0) * 100.0).round().clamp(0, 40000);
+    final rawCrr = (crr / 0.00005).round().clamp(0, 254);
     return encodeFrame(msgAcknowledgedData, [
       channel,
       0x33, // Page 51: Track Resistance
@@ -204,10 +210,16 @@ abstract final class AntProtocol {
       0xFF,
       0xFF,
       0xFF,
-      0x20,
-      0x4E,
-      0xFF, // Default rolling resistance
+      rawGrade & 0xFF,
+      (rawGrade >> 8) & 0xFF,
+      rawCrr,
     ]);
+  }
+
+  /// Builds ANT+ FE-C Page 51 (`0x33`) Track Resistance at 0.00% grade to cleanly
+  /// release ERG mode back to free-ride resistance.
+  static Uint8List buildFecReleaseErg({int channel = channelFec}) {
+    return buildFecTrackResistance(gradePercent: 0.0, channel: channel);
   }
 
   /// Extracts extended device number when Extended Messages (0x66) are enabled

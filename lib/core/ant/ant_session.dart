@@ -111,6 +111,14 @@ class AntSession {
     );
   }
 
+  /// Sends ANT+ FE-C Page 51 (`0x33`) Track Resistance grade (%) to the trainer.
+  Future<void> setTrackGrade(double gradePercent) async {
+    if (!_active) return;
+    await _transport.write(
+      AntProtocol.buildFecTrackResistance(gradePercent: gradePercent),
+    );
+  }
+
   /// Releases ERG mode on ANT+ FE-C via Page 51 (`0x33`) Track Resistance 0%.
   Future<void> releaseErg() async {
     if (!_active) return;

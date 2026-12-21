@@ -51,6 +51,7 @@ abstract final class FtmsControl {
   static const int opSetTargetPower = 0x05;
   static const int opStartOrResume = 0x07;
   static const int opStopOrPause = 0x08;
+  static const int opSetIndoorBikeSimulation = 0x11;
   static const int opResponseCode = 0x80;
 
   static const int minTargetPowerW = 40;
@@ -72,6 +73,31 @@ abstract final class FtmsControl {
     final data = ByteData.sublistView(buffer);
     data.setUint8(0, opSetTargetPower);
     data.setInt16(1, clamped, Endian.little);
+    return buffer;
+  }
+
+  /// `0x11` — Set Indoor Bike Simulation Parameters (grade %, wind, Crr, Cw).
+  ///
+  /// Grade resolution is 0.01% (`sint16` LE), e.g. `+3.5%` -> `350`.
+  static Uint8List setSimulationParameters({
+    required double gradePercent,
+    double windSpeedMs = 0.0,
+    double crr = 0.004,
+    double cw = 0.51,
+  }) {
+    final buffer = Uint8List(7);
+    final data = ByteData.sublistView(buffer);
+    final windRaw = (windSpeedMs * 1000.0).round().clamp(-32768, 32767);
+    final gradeRaw =
+        (gradePercent.clamp(-20.0, 25.0) * 100.0).round().clamp(-32768, 32767);
+    final crrRaw = (crr * 10000.0).round().clamp(0, 255);
+    final cwRaw = (cw * 100.0).round().clamp(0, 255);
+
+    data.setUint8(0, opSetIndoorBikeSimulation);
+    data.setInt16(1, windRaw, Endian.little);
+    data.setInt16(3, gradeRaw, Endian.little);
+    data.setUint8(5, crrRaw);
+    data.setUint8(6, cwRaw);
     return buffer;
   }
 

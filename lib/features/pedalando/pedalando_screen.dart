@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:queimai/core/ble/ble_manager.dart';
 import 'package:queimai/core/ble/ble_models.dart';
+import 'package:queimai/core/models/route_track.dart';
 import 'package:queimai/core/storage/treino_history_store.dart';
 import 'package:queimai/core/theme/queimai_theme.dart';
 import 'package:queimai/features/conectar/conectar_screen.dart';
@@ -9,19 +10,28 @@ import 'package:queimai/features/resumo/resumo_screen.dart';
 import 'package:queimai/widgets/hold_repeat_button.dart';
 import 'package:queimai/widgets/hold_to_confirm_button.dart';
 import 'package:queimai/widgets/numero_grande.dart';
+import 'package:queimai/widgets/route_elevation_canvas.dart';
+import 'package:queimai/widgets/route_map_canvas.dart';
 import 'package:queimai/widgets/status_chip.dart';
 
-/// Main live cycling computer screen (Phase 1: power, zones, cadence, HR,
-/// speed, distance, elapsed/active time, and live kcal counter).
+/// Main live cycling computer screen.
+///
+/// When simulating a route ([activeRoute] != null), displays a horizontal
+/// [PageView] where Page 1 focuses on the live virtual GPS route map + grade
+/// and Page 2 shows the full cycling computer metrics.
 class PedalandoScreen extends StatefulWidget {
   const PedalandoScreen({
     super.key,
     required this.bleManager,
     required this.historyStore,
+    this.activeRoute,
+    this.gradeDifficultyScale = 1.0,
   });
 
   final BleManager bleManager;
   final TreinoHistoryStore historyStore;
+  final RouteTrack? activeRoute;
+  final double gradeDifficultyScale;
 
   @override
   State<PedalandoScreen> createState() => _PedalandoScreenState();
@@ -29,17 +39,35 @@ class PedalandoScreen extends StatefulWidget {
 
 class _PedalandoScreenState extends State<PedalandoScreen> {
   late final PedalandoViewModel _viewModel;
+  late final PageController _pageController;
+  final ValueNotifier<int> _currentPage = ValueNotifier<int>(0);
 
   @override
   void initState() {
     super.initState();
-    _viewModel = PedalandoViewModel(bleManager: widget.bleManager);
+    _pageController = PageController();
+    _viewModel = PedalandoViewModel(
+      bleManager: widget.bleManager,
+      activeRoute: widget.activeRoute,
+      gradeDifficultyScale: widget.gradeDifficultyScale,
+    );
   }
 
   @override
   void dispose() {
+    _pageController.dispose();
+    _currentPage.dispose();
     _viewModel.dispose();
     super.dispose();
+  }
+
+  void _goToPage(int index) {
+    _currentPage.value = index;
+    _pageController.animateToPage(
+      index,
+      duration: const Duration(milliseconds: 240),
+      curve: Curves.easeOutCubic,
+    );
   }
 
   void _openConectar(BuildContext context) {
@@ -68,158 +96,544 @@ class _PedalandoScreenState extends State<PedalandoScreen> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(
-        title: const Text(
-          'Pedalando',
-          style: TextStyle(fontWeight: FontWeight.w800),
-        ),
-        actions: [
-          IconButton(
-            tooltip: 'Configurações e sensores',
-            onPressed: () => _openConectar(context),
-            icon: const Icon(Icons.settings_rounded),
-          ),
-        ],
-      ),
-      body: ListenableBuilder(
-        listenable: _viewModel,
-        builder: (context, _) {
-          final ble = _viewModel.bleManager;
-          final powerZone = _viewModel.currentPowerZone;
-          final powerColor = QueimaiTheme.colorForPowerZone(powerZone);
-          final hrZone = _viewModel.currentHeartRateZone;
-          final hrColor = QueimaiTheme.colorForHeartRateZone(hrZone);
+    final hasRoute = _viewModel.hasActiveRoute;
 
-          return Center(
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 720),
-              child: ListView(
-                padding: const EdgeInsets.fromLTRB(16, 8, 16, 28),
-                children: [
-                  _ConnectionStatusRow(
-                    bleManager: ble,
-                    onTapConnect: () => _openConectar(context),
-                  ),
-                  const SizedBox(height: 14),
-                  _PowerHeroCard(
-                    powerW: _viewModel.currentPowerW,
-                    avgPowerW: _viewModel.avgPowerW,
-                    maxPowerW: _viewModel.maxPowerW,
-                    ftpPercent: _viewModel.ftpPercent,
-                    zoneLabel: powerZone == null
-                        ? 'Sem potência'
-                        : '${powerZone.code} · ${powerZone.label}',
-                    zoneColor: powerColor,
-                    autoPaused: _viewModel.isAutoPausedByZeroPower,
-                  ),
-                  const SizedBox(height: 12),
-                  _CalorieHighlightCard(
-                    kcal: _viewModel.totalKcal,
-                    kj: _viewModel.totalKj,
-                  ),
-                  const SizedBox(height: 12),
-                  Row(
+    return ListenableBuilder(
+      listenable: _viewModel,
+      builder: (context, _) {
+        final isLocked = _viewModel.sessionState != RideSessionState.idle;
+
+        return PopScope(
+          canPop: !isLocked,
+          child: Scaffold(
+            appBar: AppBar(
+              automaticallyImplyLeading: !isLocked,
+              title: Text(
+                hasRoute ? _viewModel.activeRoute!.name : 'Pedalando',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontWeight: FontWeight.w800),
+              ),
+              actions: [
+                IconButton(
+                  tooltip: 'Configurações e sensores',
+                  onPressed: () => _openConectar(context),
+                  icon: const Icon(Icons.settings_rounded),
+                ),
+              ],
+            ),
+            body: !hasRoute
+                ? _buildMetricsPage(context)
+                : Column(
                     children: [
-                      Expanded(
-                        child: NumeroGrande(
-                          label: 'Cadência',
-                          value: _viewModel.currentCadenceRpm.round().toString(),
-                          unit: 'rpm',
-                          subtitle: 'Média ${_viewModel.avgCadenceRpm} rpm',
-                          valueFontSize: 34,
-                        ),
-                      ),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: NumeroGrande(
-                          label: 'Batimento',
-                          value: _viewModel.currentHeartRateBpm?.toString() ??
-                              '--',
-                          unit: 'bpm',
-                          accentColor:
-                              _viewModel.currentHeartRateBpm != null
-                              ? hrColor
-                              : null,
-                          subtitle: hrZone != null
-                              ? '${hrZone.code} · ${hrZone.label}'
-                              : 'Cinta opcional',
-                          valueFontSize: 34,
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 12),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: NumeroGrande(
-                          label: 'Velocidade',
-                          value: _viewModel.currentSpeedKmh.toStringAsFixed(1),
-                          unit: 'km/h',
-                          valueFontSize: 30,
-                          compact: true,
-                        ),
-                      ),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: NumeroGrande(
-                          label: 'Distância',
-                          value: _viewModel.distanceKm.toStringAsFixed(2),
-                          unit: 'km',
-                          valueFontSize: 30,
-                          compact: true,
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 12),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: NumeroGrande(
-                          label: 'Tempo ativo',
-                          value: PedalandoViewModel.formatDuration(
-                            _viewModel.activeSeconds,
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+                        child: Center(
+                          child: ConstrainedBox(
+                            constraints: const BoxConstraints(maxWidth: 720),
+                            child: ValueListenableBuilder<int>(
+                              valueListenable: _currentPage,
+                              builder: (context, pageIndex, _) {
+                                return _RidePageSwitcher(
+                                  currentIndex: pageIndex,
+                                  onSelect: _goToPage,
+                                );
+                              },
+                            ),
                           ),
-                          subtitle:
-                              'Total ${PedalandoViewModel.formatDuration(_viewModel.elapsedSeconds)}',
-                          valueFontSize: 28,
-                          compact: true,
                         ),
                       ),
-                      const SizedBox(width: 12),
                       Expanded(
-                        child: NumeroGrande(
-                          label: 'Média / Máx',
-                          value: '${_viewModel.avgPowerW}',
-                          unit: 'W',
-                          subtitle: 'Máx ${_viewModel.maxPowerW} W',
-                          valueFontSize: 28,
-                          compact: true,
+                        child: PageView(
+                          controller: _pageController,
+                          onPageChanged: (index) => _currentPage.value = index,
+                          children: [
+                            _buildRouteMapPage(context),
+                            _buildMetricsPage(context),
+                          ],
                         ),
                       ),
                     ],
                   ),
-                  if (ble.ergEnabled) ...[
-                    const SizedBox(height: 14),
-                    _ErgLiveControlCard(bleManager: ble),
-                  ] else if (ble.isSimulatorActive) ...[
-                    const SizedBox(height: 14),
-                    _SimulatorControlsCard(bleManager: ble),
-                  ],
-                  const SizedBox(height: 18),
-                  _RideActionBar(
-                    state: _viewModel.sessionState,
-                    onStartOrResume: _viewModel.startOrResume,
-                    onPause: _viewModel.pause,
-                    onFinish: () => _finishRide(context),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildRouteMapPage(BuildContext context) {
+    final route = _viewModel.activeRoute!;
+    final pos = _viewModel.routePosition ?? route.positionAt(0);
+    final powerZone = _viewModel.currentPowerZone;
+    final powerColor = QueimaiTheme.colorForPowerZone(powerZone);
+    final grade = _viewModel.currentRouteGradePercent;
+    final remainingPct = ((1.0 - pos.progress) * 100.0).clamp(0.0, 100.0);
+    final completedPct = (pos.progress * 100.0).clamp(0.0, 100.0);
+    final remainingKm =
+        ((route.totalDistanceM - pos.distanceM) / 1000.0).clamp(0.0, 9999.0);
+
+    final gradeColor = grade >= 4.0
+        ? QueimaiTheme.danger
+        : (grade >= 1.5
+              ? QueimaiTheme.warning
+              : (grade <= -1.5 ? const Color(0xFF38BDF8) : QueimaiTheme.success));
+
+    return Center(
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 720),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 2, 16, 16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              // Compact top telemetry bar
+              Row(
+                children: [
+                  Expanded(
+                    child: _CompactMetricChip(
+                      label: 'POTÊNCIA',
+                      value: '${_viewModel.currentPowerW} W',
+                      accentColor: powerColor,
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: _CompactMetricChip(
+                      label: 'INCLINAÇÃO',
+                      value:
+                          '${grade >= 0 ? '+' : ''}${grade.toStringAsFixed(1)}%',
+                      accentColor: gradeColor,
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: _CompactMetricChip(
+                      label: 'VELOCIDADE',
+                      value:
+                          '${_viewModel.currentSpeedKmh.toStringAsFixed(1)} km/h',
+                    ),
                   ),
                 ],
               ),
+              const SizedBox(height: 8),
+              // Progress & position bar
+              Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 8,
+                ),
+                decoration: BoxDecoration(
+                  color: QueimaiTheme.surface,
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(color: QueimaiTheme.border),
+                ),
+                child: Column(
+                  children: [
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            pos.finished
+                                ? 'Rota concluída!'
+                                : '${(pos.distanceM / 1000.0).toStringAsFixed(2)} / ${route.totalDistanceKm.toStringAsFixed(1)} km',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w800,
+                              fontFeatures: QueimaiTheme.tabularFigures,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Text(
+                          pos.finished
+                              ? '100%'
+                              : 'Faltam ${remainingPct.toStringAsFixed(0)}% (${remainingKm.toStringAsFixed(1)} km)',
+                          style: const TextStyle(
+                            color: QueimaiTheme.primarySoft,
+                            fontSize: 12,
+                            fontWeight: FontWeight.w700,
+                            fontFeatures: QueimaiTheme.tabularFigures,
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(999),
+                      child: LinearProgressIndicator(
+                        value: completedPct / 100.0,
+                        minHeight: 5,
+                        backgroundColor: const Color(0xFF282E3E),
+                        color: QueimaiTheme.primary,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 10),
+              // Hero virtual GPS route map (gray -> fills with color as you ride!)
+              Expanded(
+                child: Container(
+                  decoration: BoxDecoration(
+                    color: QueimaiTheme.surface,
+                    borderRadius: BorderRadius.circular(20),
+                    border: Border.all(
+                      color: QueimaiTheme.primary.withValues(alpha: 0.35),
+                    ),
+                  ),
+                  child: Stack(
+                    children: [
+                      Positioned.fill(
+                        child: RouteMapCanvas(
+                          route: route,
+                          position: pos,
+                          padding: 26,
+                        ),
+                      ),
+                      Positioned(
+                        left: 12,
+                        top: 12,
+                        child: StatusChip(
+                          label: '${completedPct.toStringAsFixed(0)}% percorrido',
+                          color: QueimaiTheme.primary,
+                          icon: Icons.my_location_rounded,
+                        ),
+                      ),
+                      if (_viewModel.currentHeartRateBpm != null)
+                        Positioned(
+                          right: 12,
+                          top: 12,
+                          child: StatusChip(
+                            label: '${_viewModel.currentHeartRateBpm} bpm',
+                            color: QueimaiTheme.danger,
+                            icon: Icons.favorite_rounded,
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+              const SizedBox(height: 10),
+              // Live elevation profile strip
+              Container(
+                height: 64,
+                padding: const EdgeInsets.fromLTRB(10, 6, 10, 4),
+                decoration: BoxDecoration(
+                  color: QueimaiTheme.surface,
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(color: QueimaiTheme.border),
+                ),
+                child: RouteElevationCanvas(
+                  route: route,
+                  position: pos,
+                ),
+              ),
+              const SizedBox(height: 12),
+              _RideActionBar(
+                state: _viewModel.sessionState,
+                onStartOrResume: _viewModel.startOrResume,
+                onPause: _viewModel.pause,
+                onFinish: () => _finishRide(context),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildMetricsPage(BuildContext context) {
+    final ble = _viewModel.bleManager;
+    final powerZone = _viewModel.currentPowerZone;
+    final powerColor = QueimaiTheme.colorForPowerZone(powerZone);
+    final hrZone = _viewModel.currentHeartRateZone;
+    final hrColor = QueimaiTheme.colorForHeartRateZone(hrZone);
+
+    return Center(
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 720),
+        child: ListView(
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 28),
+          children: [
+            _ConnectionStatusRow(
+              bleManager: ble,
+              onTapConnect: () => _openConectar(context),
             ),
-          );
-        },
+            const SizedBox(height: 14),
+            _PowerHeroCard(
+              powerW: _viewModel.currentPowerW,
+              avgPowerW: _viewModel.avgPowerW,
+              maxPowerW: _viewModel.maxPowerW,
+              ftpPercent: _viewModel.ftpPercent,
+              zoneLabel: powerZone == null
+                  ? 'Sem potência'
+                  : '${powerZone.code} · ${powerZone.label}',
+              zoneColor: powerColor,
+              autoPaused: _viewModel.isAutoPausedByZeroPower,
+            ),
+            const SizedBox(height: 12),
+            _CalorieHighlightCard(
+              kcal: _viewModel.totalKcal,
+              kj: _viewModel.totalKj,
+            ),
+            const SizedBox(height: 12),
+            Row(
+              children: [
+                Expanded(
+                  child: NumeroGrande(
+                    label: 'Cadência',
+                    value: _viewModel.currentCadenceRpm.round().toString(),
+                    unit: 'rpm',
+                    subtitle: 'Média ${_viewModel.avgCadenceRpm} rpm',
+                    valueFontSize: 34,
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: NumeroGrande(
+                    label: 'Batimento',
+                    value: _viewModel.currentHeartRateBpm?.toString() ?? '--',
+                    unit: 'bpm',
+                    accentColor: _viewModel.currentHeartRateBpm != null
+                        ? hrColor
+                        : null,
+                    subtitle: hrZone != null
+                        ? '${hrZone.code} · ${hrZone.label}'
+                        : 'Cinta opcional',
+                    valueFontSize: 34,
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 12),
+            Row(
+              children: [
+                Expanded(
+                  child: NumeroGrande(
+                    label: 'Velocidade',
+                    value: _viewModel.currentSpeedKmh.toStringAsFixed(1),
+                    unit: 'km/h',
+                    valueFontSize: 30,
+                    compact: true,
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: NumeroGrande(
+                    label: 'Distância',
+                    value: _viewModel.distanceKm.toStringAsFixed(2),
+                    unit: 'km',
+                    valueFontSize: 30,
+                    compact: true,
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 12),
+            Row(
+              children: [
+                Expanded(
+                  child: NumeroGrande(
+                    label: 'Tempo ativo',
+                    value: PedalandoViewModel.formatDuration(
+                      _viewModel.activeSeconds,
+                    ),
+                    subtitle:
+                        'Total ${PedalandoViewModel.formatDuration(_viewModel.elapsedSeconds)}',
+                    valueFontSize: 28,
+                    compact: true,
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: NumeroGrande(
+                    label: 'Média / Máx',
+                    value: '${_viewModel.avgPowerW}',
+                    unit: 'W',
+                    subtitle: 'Máx ${_viewModel.maxPowerW} W',
+                    valueFontSize: 28,
+                    compact: true,
+                  ),
+                ),
+              ],
+            ),
+            if (ble.ergEnabled) ...[
+              const SizedBox(height: 14),
+              _ErgLiveControlCard(bleManager: ble),
+            ] else if (ble.isSimulatorActive) ...[
+              const SizedBox(height: 14),
+              _SimulatorControlsCard(bleManager: ble),
+            ],
+            const SizedBox(height: 18),
+            _RideActionBar(
+              state: _viewModel.sessionState,
+              onStartOrResume: _viewModel.startOrResume,
+              onPause: _viewModel.pause,
+              onFinish: () => _finishRide(context),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _RidePageSwitcher extends StatelessWidget {
+  const _RidePageSwitcher({
+    required this.currentIndex,
+    required this.onSelect,
+  });
+
+  final int currentIndex;
+  final ValueChanged<int> onSelect;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.all(4),
+      decoration: BoxDecoration(
+        color: QueimaiTheme.surface,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: QueimaiTheme.border),
+      ),
+      child: Row(
+        children: [
+          Expanded(
+            child: _SwitcherPill(
+              label: 'Mapa da rota',
+              icon: Icons.route_rounded,
+              selected: currentIndex == 0,
+              onTap: () => onSelect(0),
+            ),
+          ),
+          const SizedBox(width: 4),
+          Expanded(
+            child: _SwitcherPill(
+              label: 'Dados',
+              icon: Icons.speed_rounded,
+              selected: currentIndex == 1,
+              onTap: () => onSelect(1),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _SwitcherPill extends StatelessWidget {
+  const _SwitcherPill({
+    required this.label,
+    required this.icon,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final String label;
+  final IconData icon;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: selected
+          ? QueimaiTheme.primary.withValues(alpha: 0.2)
+          : Colors.transparent,
+      borderRadius: BorderRadius.circular(10),
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(10),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 10),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(
+                icon,
+                size: 16,
+                color: selected
+                    ? QueimaiTheme.primarySoft
+                    : QueimaiTheme.textSecondary,
+              ),
+              const SizedBox(width: 6),
+              Flexible(
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: selected
+                        ? QueimaiTheme.textPrimary
+                        : QueimaiTheme.textSecondary,
+                    fontSize: 13,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _CompactMetricChip extends StatelessWidget {
+  const _CompactMetricChip({
+    required this.label,
+    required this.value,
+    this.accentColor,
+  });
+
+  final String label;
+  final String value;
+  final Color? accentColor;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+      decoration: BoxDecoration(
+        color: QueimaiTheme.surface,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(
+          color: accentColor != null
+              ? accentColor!.withValues(alpha: 0.45)
+              : QueimaiTheme.border,
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(
+              color: QueimaiTheme.textSecondary,
+              fontSize: 9,
+              fontWeight: FontWeight.w700,
+              letterSpacing: 0.9,
+            ),
+          ),
+          const SizedBox(height: 2),
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            alignment: Alignment.centerLeft,
+            child: Text(
+              value,
+              style: TextStyle(
+                color: accentColor ?? QueimaiTheme.textPrimary,
+                fontSize: 17,
+                fontWeight: FontWeight.w900,
+                fontFeatures: QueimaiTheme.tabularFigures,
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }

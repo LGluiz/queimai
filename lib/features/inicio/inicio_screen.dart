@@ -4,6 +4,7 @@ import 'package:queimai/core/ble/ble_models.dart';
 import 'package:queimai/core/models/treino.dart';
 import 'package:queimai/core/storage/treino_history_store.dart';
 import 'package:queimai/core/theme/queimai_theme.dart';
+import 'package:queimai/features/atividades/atividades_screen.dart';
 import 'package:queimai/features/conectar/conectar_screen.dart';
 import 'package:queimai/features/historico/historico_screen.dart';
 import 'package:queimai/features/pedalando/pedalando_screen.dart';
@@ -45,6 +46,17 @@ class InicioScreen extends StatelessWidget {
     Navigator.of(context).push(
       MaterialPageRoute<void>(
         builder: (_) => HistoricoScreen(historyStore: historyStore),
+      ),
+    );
+  }
+
+  void _openAtividades(BuildContext context) {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => AtividadesScreen(
+          bleManager: bleManager,
+          historyStore: historyStore,
+        ),
       ),
     );
   }
@@ -135,6 +147,26 @@ class InicioScreen extends StatelessWidget {
                       ),
                       icon: const Icon(Icons.directions_bike_rounded, size: 26),
                       label: const Text('Pedalar agora'),
+                    ),
+                    const SizedBox(height: 12),
+                    OutlinedButton.icon(
+                      onPressed: () => _openAtividades(context),
+                      style: OutlinedButton.styleFrom(
+                        minimumSize: const Size(double.infinity, 54),
+                        side: BorderSide(
+                          color: QueimaiTheme.primary.withValues(alpha: 0.55),
+                        ),
+                        foregroundColor: QueimaiTheme.textPrimary,
+                        textStyle: const TextStyle(
+                          fontSize: 16,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      icon: const Icon(
+                        Icons.route_rounded,
+                        color: QueimaiTheme.primary,
+                      ),
+                      label: const Text('Atividades e Simular Rota'),
                     ),
                     const SizedBox(height: 12),
                     Row(

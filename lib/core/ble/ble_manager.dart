@@ -74,6 +74,10 @@ class BleManager extends ChangeNotifier {
   String? _ergStatusMessage;
   Timer? _ergSendDebounceTimer;
 
+  bool _gradeSimActive = false;
+  double _simulatedGradePercent = 0.0;
+  double? _lastSentGradePercent;
+
   BluetoothDevice? _hrDevice;
   String? _connectedHrName;
   BleConnectionStatus _hrStatus = BleConnectionStatus.disconnected;
@@ -148,6 +152,8 @@ class BleManager extends ChangeNotifier {
   int get ergTargetPowerW => _ergTargetPowerW;
   bool get ergBusy => _ergBusy;
   String? get ergStatusMessage => _ergStatusMessage;
+  bool get gradeSimActive => _gradeSimActive;
+  double get simulatedGradePercent => _simulatedGradePercent;
 
   IndoorBikeData? get latestBikeData => _latestBikeData;
   HeartRateData? get latestHeartRateData => _latestHeartRateData;
@@ -549,6 +555,80 @@ class BleManager extends ChangeNotifier {
   // ---------------------------------------------------------------------------
   // Optional ERG Mode via FTMS Control Point (0x2AD9) or Simulator
   // ---------------------------------------------------------------------------
+
+  /// Sends a simulated road slope (%) to the connected smart trainer
+  /// (BLE FTMS `0x11` or ANT+ FE-C Page `0x33`) or updates the built-in
+  /// simulator's climbing physics. Automatically disables ERG mode.
+  Future<void> setSimulationGrade(double gradePercent) async {
+    final clamped = gradePercent.clamp(-10.0, 18.0);
+    _gradeSimActive = true;
+    _simulatedGradePercent = clamped;
+
+    if (_ergEnabled) {
+      _ergEnabled = false;
+      _ergStatusMessage = null;
+    }
+
+    // Avoid redundant radio writes when grade changed by less than 0.1%.
+    if (_lastSentGradePercent != null &&
+        (_lastSentGradePercent! - clamped).abs() < 0.1) {
+      return;
+    }
+    _lastSentGradePercent = clamped;
+    notifyListeners();
+
+    if (_simulatorActive) {
+      return;
+    }
+
+    if (_antActive && _antSession != null) {
+      try {
+        await _antSession!.setTrackGrade(clamped);
+      } catch (_) {}
+      return;
+    }
+
+    final char = _controlPointChar;
+    if (char != null && isTrainerConnected) {
+      try {
+        if (!_hasControlGranted) {
+          await _writeControlCommand(char, FtmsControl.requestControl());
+          _hasControlGranted = true;
+          await _writeControlCommand(char, FtmsControl.startOrResume());
+        }
+        await _writeControlCommand(
+          char,
+          FtmsControl.setSimulationParameters(gradePercent: clamped),
+        );
+      } catch (_) {}
+    }
+  }
+
+  /// Clears active slope simulation and resets trainer grade back to 0%.
+  Future<void> clearSimulationGrade() async {
+    if (!_gradeSimActive) return;
+    _gradeSimActive = false;
+    _simulatedGradePercent = 0.0;
+    _lastSentGradePercent = null;
+    notifyListeners();
+
+    if (_antActive && _antSession != null) {
+      try {
+        await _antSession!.setTrackGrade(0.0);
+      } catch (_) {}
+      return;
+    }
+
+    final char = _controlPointChar;
+    if (char != null && isTrainerConnected) {
+      try {
+        await _writeControlCommand(
+          char,
+          FtmsControl.setSimulationParameters(gradePercent: 0.0),
+        );
+      } catch (_) {}
+    }
+  }
 
   /// Enables or disables optional ERG mode ("seguir potência").
   Future<void> setErgEnabled(bool enabled) async {
@@ -1203,7 +1283,12 @@ class BleManager extends ChangeNotifier {
           : (_simulatorBasePowerW + (wave * 18).round()).clamp(0, 600);
     }
     final cadenceRpm = powerW == 0 ? 0.0 : (84.0 + wave * 5.0);
-    final speedKmh = powerW == 0 ? 0.0 : (16.0 + math.sqrt(powerW) * 1.25);
+    final baseSpeedKmh = powerW == 0 ? 0.0 : (16.0 + math.sqrt(powerW) * 1.25);
+    // When simulating a route, hills slow speed down and descents speed it up.
+    final gradeFactor = _gradeSimActive
+        ? (1.0 - (_simulatedGradePercent * 0.055)).clamp(0.32, 1.45)
+        : 1.0;
+    final speedKmh = baseSpeedKmh * gradeFactor;
     _simulatorDistanceMeters += (speedKmh / 3.6);
 
     final ftmsBytes = FtmsParser.encodeIndoorBikeData(

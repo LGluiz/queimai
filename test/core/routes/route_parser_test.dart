@@ -1,0 +1,152 @@
+import 'dart:io';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:queimai/core/ant/ant_protocol.dart';
+import 'package:queimai/core/ble/ble_manager.dart';
+import 'package:queimai/core/ble/ftms_control.dart';
+import 'package:queimai/core/routes/route_parser.dart';
+import 'package:queimai/core/storage/treino_history_store.dart';
+import 'package:queimai/main.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+void main() {
+  group('RouteParser (.gpx & .fit)', () {
+    test('parses GPX XML, computes distance, smoothed grade, and positionAt', () {
+      const sampleGpx = '''
+<?xml version="1.0" encoding="UTF-8"?>
+<gpx version="1.1">
+  <trk>
+    <name>Subida Teste</name>
+    <trkseg>
+      <trkpt lat="-20.9000" lon="-46.9000"><ele>900.0</ele></trkpt>
+      <trkpt lat="-20.9010" lon="-46.9000"><ele>904.0</ele></trkpt>
+      <trkpt lat="-20.9020" lon="-46.9000"><ele>909.5</ele></trkpt>
+      <trkpt lat="-20.9030" lon="-46.9000"><ele>916.0</ele></trkpt>
+    </trkseg>
+  </trk>
+</gpx>
+''';
+
+      final track = RouteParser.parseGpx(sampleGpx);
+
+      expect(track.name, 'Subida Teste');
+      expect(track.sourceFormat, 'GPX');
+      expect(track.hasElevationData, isTrue);
+      expect(track.totalDistanceM, greaterThan(300));
+      expect(track.elevationGainM, greaterThan(10));
+      expect(track.maxGradePercent, greaterThan(3.0));
+
+      final mid = track.positionAt(track.totalDistanceM / 2);
+      expect(mid.progress, closeTo(0.5, 0.01));
+      expect(mid.finished, isFalse);
+
+      final end = track.positionAt(track.totalDistanceM + 50);
+      expect(end.progress, 1.0);
+      expect(end.finished, isTrue);
+    });
+
+    test('parses sample Copasa_Placa_Copasa.gpx and .fit when present', () {
+      final gpxFile = File('Copasa_Placa_Copasa.gpx');
+      if (gpxFile.existsSync()) {
+        final track = RouteParser.parseBytes(
+          bytes: gpxFile.readAsBytesSync(),
+          fileName: 'Copasa_Placa_Copasa.gpx',
+        );
+        expect(track.name, 'Copasa - Placa - Copasa');
+        expect(track.totalDistanceKm, closeTo(38.6, 0.5));
+        expect(track.hasElevationData, isTrue);
+        expect(track.elevationGainM, greaterThan(500));
+        expect(track.points.length, lessThanOrEqualTo(460));
+      }
+
+      final fitFile = File('Copasa_Placa_Copasa.fit');
+      if (fitFile.existsSync()) {
+        final track = RouteParser.parseBytes(
+          bytes: fitFile.readAsBytesSync(),
+          fileName: 'Copasa_Placa_Copasa.fit',
+        );
+        expect(track.sourceFormat, 'FIT');
+        expect(track.totalDistanceKm, greaterThan(35));
+        expect(track.hasElevationData, isFalse);
+      }
+    });
+  });
+
+  group('Slope simulation encoders (BLE FTMS 0x11 & ANT+ FE-C 0x33)', () {
+    test('encodes FTMS simulation grade +3.5% and -2.0%', () {
+      // +3.50% -> 350 = 0x015E (LE: 0x5E, 0x01)
+      final up = FtmsControl.setSimulationParameters(gradePercent: 3.5);
+      expect(up[0], 0x11);
+      expect(up[3], 0x5E);
+      expect(up[4], 0x01);
+
+      // -2.00% -> -200 = 0xFF38 (LE: 0x38, 0xFF)
+      final down = FtmsControl.setSimulationParameters(gradePercent: -2.0);
+      expect(down[0], 0x11);
+      expect(down[3], 0x38);
+      expect(down[4], 0xFF);
+    });
+
+    test('encodes ANT+ FE-C Page 0x33 Track Resistance +5.0%', () {
+      // (+5.0 + 200.0) * 100 = 20500 = 0x5014 (LE: 0x14, 0x50)
+      final frame = AntProtocol.buildFecTrackResistance(gradePercent: 5.0);
+      final parsed = AntFrameParser().feed(frame).first;
+      expect(parsed.msgId, AntProtocol.msgAcknowledgedData);
+      expect(parsed.data[1], 0x33);
+      expect(parsed.data[6], 0x14);
+      expect(parsed.data[7], 0x50);
+    });
+  });
+
+  testWidgets(
+      'Atividades -> Simular rota opens Route Map PageView and swipes to Dados without overflow',
+      (WidgetTester tester) async {
+    SharedPreferences.setMockInitialValues({});
+    tester.view.physicalSize = const Size(375 * 3, 812 * 3);
+    tester.view.devicePixelRatio = 3.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final bleManager = BleManager(enableDesktopAnt: false);
+    final historyStore = TreinoHistoryStore();
+    addTearDown(bleManager.dispose);
+    addTearDown(historyStore.dispose);
+
+    await tester.pumpWidget(
+      QueimaiApp(
+        bleManager: bleManager,
+        historyStore: historyStore,
+        initializeBle: false,
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Open Atividades screen
+    await tester.tap(find.text('Atividades e Simular Rota'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Atividades e Rotas'), findsOneWidget);
+    expect(find.text('Importar rota .GPX ou .FIT'), findsOneWidget);
+
+    // Launch demo route with simulator
+    final testSimBtn = find.text('Testar rota no Simulador');
+    await tester.scrollUntilVisible(testSimBtn, 200);
+    await tester.pumpAndSettle();
+    await tester.tap(testSimBtn);
+    await tester.pumpAndSettle();
+
+    // Page 1: Route map with compact metrics & progress
+    expect(find.text('Mapa da rota'), findsOneWidget);
+    expect(find.text('Dados'), findsOneWidget);
+    expect(find.text('INCLINAÇÃO'), findsOneWidget);
+
+    // Switch to Page 2 (Dados completos) via switcher pill
+    await tester.tap(find.text('Dados'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('CALORIAS QUEIMADAS'), findsOneWidget);
+
+    bleManager.stopSimulator();
+  });
+}

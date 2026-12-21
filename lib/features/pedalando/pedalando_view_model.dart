@@ -6,6 +6,7 @@ import 'package:queimai/core/ble/ble_models.dart';
 import 'package:queimai/core/calc/calorias.dart';
 import 'package:queimai/core/calc/zonas.dart';
 import 'package:queimai/core/models/perfil.dart';
+import 'package:queimai/core/models/route_track.dart';
 import 'package:queimai/core/models/treino.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 
@@ -24,6 +25,8 @@ class PedalandoViewModel extends ChangeNotifier {
   PedalandoViewModel({
     required this._bleManager,
     this._perfil = const Perfil(),
+    this._activeRoute,
+    this._gradeDifficultyScale = 1.0,
     this._enableWakelock = true,
   }) {
     _bikeSub = _bleManager.bikeDataStream.listen(_onBikeData);
@@ -45,7 +48,11 @@ class PedalandoViewModel extends ChangeNotifier {
 
   final BleManager _bleManager;
   final Perfil _perfil;
+  final RouteTrack? _activeRoute;
+  final double _gradeDifficultyScale;
   final bool _enableWakelock;
+
+  double _smoothedGradePercent = 0.0;
 
   StreamSubscription<IndoorBikeData>? _bikeSub;
   StreamSubscription<HeartRateData>? _hrSub;
@@ -80,6 +87,17 @@ class PedalandoViewModel extends ChangeNotifier {
 
   BleManager get bleManager => _bleManager;
   Perfil get perfil => _perfil;
+  RouteTrack? get activeRoute => _activeRoute;
+  bool get hasActiveRoute => _activeRoute != null;
+  double get gradeDifficultyScale => _gradeDifficultyScale;
+
+  RoutePosition? get routePosition =>
+      _activeRoute?.positionAt(_distanceKm * 1000.0);
+
+  /// Current effective road grade (%) sent to the trainer (after difficulty scale).
+  double get currentRouteGradePercent =>
+      (routePosition?.gradePercent ?? 0.0) * _gradeDifficultyScale;
+
   RideSessionState get sessionState => _sessionState;
 
   int get currentPowerW => _currentPowerW;
@@ -169,9 +187,13 @@ class PedalandoViewModel extends ChangeNotifier {
   void resetSession() {
     _sessionState = RideSessionState.idle;
     _startedAt = null;
+    _smoothedGradePercent = 0.0;
     _tickTimer?.cancel();
     _tickTimer = null;
     _setWakelock(false);
+    if (_activeRoute != null) {
+      unawaited(_bleManager.clearSimulationGrade());
+    }
 
     _elapsedSeconds = 0;
     _activeSeconds = 0;
@@ -279,6 +301,16 @@ class PedalandoViewModel extends ChangeNotifier {
       }
     }
 
+    // Send smoothly ramped grade (%) to the smart trainer while simulating a route.
+    if (_activeRoute != null) {
+      final targetGrade = currentRouteGradePercent;
+      _smoothedGradePercent += (targetGrade - _smoothedGradePercent) * 0.45;
+      if ((targetGrade - _smoothedGradePercent).abs() < 0.15) {
+        _smoothedGradePercent = targetGrade;
+      }
+      unawaited(_bleManager.setSimulationGrade(_smoothedGradePercent));
+    }
+
     final hr = _currentHeartRateBpm;
     if (hr != null && hr > 0) {
       _hrSamplesSum += hr;
@@ -322,6 +354,9 @@ class PedalandoViewModel extends ChangeNotifier {
     _bikeSub?.cancel();
     _hrSub?.cancel();
     _bleManager.removeListener(_onBleStateChanged);
+    if (_activeRoute != null) {
+      unawaited(_bleManager.clearSimulationGrade());
+    }
     _setWakelock(false);
     super.dispose();
   }

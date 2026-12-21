@@ -71,6 +71,12 @@ void main() {
     await tester.pump();
     expect(bleManager.ergTargetPowerW, greaterThanOrEqualTo(190));
 
+    // System back navigation must be blocked while ride is active
+    final navigatorState = tester.state<NavigatorState>(find.byType(Navigator));
+    await navigatorState.maybePop();
+    await tester.pumpAndSettle();
+    expect(find.text('Pedalando'), findsOneWidget);
+
     // Quick tap on Finalizar must NOT finish the ride (prevents accidental taps)
     final finishButton = find.text('Finalizar');
     await tester.ensureVisible(finishButton);
