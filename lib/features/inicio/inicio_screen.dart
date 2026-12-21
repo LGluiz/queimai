@@ -142,7 +142,7 @@ class InicioScreen extends StatelessWidget {
                         Expanded(
                           child: OutlinedButton.icon(
                             onPressed: () => _openConectar(context),
-                            icon: const Icon(Icons.bluetooth_rounded, size: 20),
+                            icon: const Icon(Icons.settings_rounded, size: 20),
                             label: const Text('Conectar sensores'),
                           ),
                         ),
@@ -317,11 +317,18 @@ class _SensorsSummaryCard extends StatelessWidget {
     final hrConnected = bleManager.isHeartRateConnected;
 
     final trainerColor = switch (bleManager.trainerStatus) {
+      BleConnectionStatus.connected when bleManager.isAntActive =>
+        const Color(0xFF38BDF8),
       BleConnectionStatus.connected => QueimaiTheme.success,
       BleConnectionStatus.connecting ||
       BleConnectionStatus.reconnecting => QueimaiTheme.warning,
       BleConnectionStatus.disconnected => QueimaiTheme.textSecondary,
     };
+
+    final trainerIcon = bleManager.isAntActive
+        ? Icons.settings_input_antenna_rounded
+        : Icons.directions_bike_rounded;
+    final trainerLabel = bleManager.isAntActive ? 'Rolo ANT+' : 'Rolo FTMS';
 
     final hrColor = switch (bleManager.heartRateStatus) {
       BleConnectionStatus.connected => QueimaiTheme.danger,
@@ -347,6 +354,14 @@ class _SensorsSummaryCard extends StatelessWidget {
                     letterSpacing: 1.1,
                   ),
                 ),
+                if (bleManager.isAntActive) ...[
+                  const SizedBox(width: 8),
+                  const StatusChip(
+                    label: 'ANT+',
+                    color: Color(0xFF38BDF8),
+                    icon: Icons.settings_input_antenna_rounded,
+                  ),
+                ],
                 const Spacer(),
                 TextButton(
                   onPressed: onManageSensors,
@@ -356,9 +371,9 @@ class _SensorsSummaryCard extends StatelessWidget {
             ),
             const SizedBox(height: 6),
             _SensorLine(
-              icon: Icons.directions_bike_rounded,
+              icon: trainerIcon,
               color: trainerColor,
-              label: 'Rolo FTMS',
+              label: trainerLabel,
               value: trainerConnected
                   ? (bleManager.connectedTrainerName ?? 'Conectado')
                   : (bleManager.trainerStatus ==

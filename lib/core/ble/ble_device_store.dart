@@ -8,6 +8,17 @@ class BleDeviceStore {
   static const _trainerNameKey = 'queimai_last_trainer_name';
   static const _hrIdKey = 'queimai_last_hr_id';
   static const _hrNameKey = 'queimai_last_hr_name';
+  static const _lastUseAntKey = 'queimai_last_use_ant';
+
+  Future<bool> loadLastUseAnt() async {
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getBool(_lastUseAntKey) ?? false;
+  }
+
+  Future<void> saveLastUseAnt(bool useAnt) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_lastUseAntKey, useAnt);
+  }
 
   Future<SavedBleDevice?> loadLastTrainer() async {
     final prefs = await SharedPreferences.getInstance();

@@ -32,13 +32,18 @@ void main() {
     expect(find.text('POTÊNCIA'), findsOneWidget);
     expect(find.text('CALORIAS QUEIMADAS'), findsOneWidget);
 
-    // Open Bluetooth / Conectar screen from Pedalando AppBar
-    await tester.tap(find.byTooltip('Sensores Bluetooth'));
+    // Open Settings / Conectar screen from Pedalando AppBar
+    await tester.tap(find.byTooltip('Configurações e sensores'));
     await tester.pumpAndSettle();
 
-    expect(find.text('Modo ERG (Seguir potência)'), findsOneWidget);
+    expect(find.text('Dongle ANT+ USB'), findsOneWidget);
 
-    // Enable optional ERG mode
+    // Scroll to optional ERG mode card and enable it
+    final ergFinder = find.text('Modo ERG (Seguir potência)');
+    await tester.scrollUntilVisible(ergFinder, 200);
+    await tester.pumpAndSettle();
+    expect(ergFinder, findsOneWidget);
+
     await tester.tap(find.byType(Switch).first);
     await tester.pumpAndSettle();
 
@@ -101,6 +106,24 @@ void main() {
 
     expect(find.text('Histórico de treinos'), findsOneWidget);
     expect(find.text('TOTAIS ACUMULADOS'), findsOneWidget);
+
+    // Tap the saved workout -> tap delete -> cancel keeps it, confirm deletes it
+    await tester.tap(find.byIcon(Icons.chevron_right_rounded).first);
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byTooltip('Excluir do histórico'));
+    await tester.pumpAndSettle();
+    expect(find.text('Deseja realmente excluir este treino?'), findsOneWidget);
+
+    await tester.tap(find.text('Cancelar'));
+    await tester.pumpAndSettle();
+    expect(historyStore.treinos, hasLength(1));
+
+    await tester.tap(find.byTooltip('Excluir do histórico'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Sim, excluir treino'));
+    await tester.pumpAndSettle();
+    expect(historyStore.treinos, isEmpty);
 
     bleManager.stopSimulator();
   });

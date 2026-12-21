@@ -49,7 +49,13 @@ class ConectarScreen extends StatelessWidget {
                     ),
                     const SizedBox(height: 16),
                   ],
-                  _SectionHeader(title: 'Sensores conectados'),
+                  if (bleManager.isAntDesktopSupported) ...[
+                    const _SectionHeader(title: 'ANT+ USB (Desktop)'),
+                    const SizedBox(height: 8),
+                    _AntUsbCard(bleManager: bleManager),
+                    const SizedBox(height: 24),
+                  ],
+                  const _SectionHeader(title: 'Sensores conectados'),
                   const SizedBox(height: 8),
                   _ActiveSensorCard(
                     title: 'Rolo Inteligente (FTMS)',
@@ -65,10 +71,12 @@ class ConectarScreen extends StatelessWidget {
                         : null,
                     onDisconnect: bleManager.isSimulatorActive
                         ? bleManager.stopSimulator
-                        : (bleManager.trainerStatus !=
-                                  BleConnectionStatus.disconnected
-                              ? () => bleManager.disconnectTrainer()
-                              : null),
+                        : (bleManager.isAntActive
+                              ? () => bleManager.disconnectAntUsb()
+                              : (bleManager.trainerStatus !=
+                                        BleConnectionStatus.disconnected
+                                    ? () => bleManager.disconnectTrainer()
+                                    : null)),
                   ),
                   const SizedBox(height: 10),
                   _ActiveSensorCard(
@@ -460,6 +468,127 @@ class _ActiveSensorCard extends StatelessWidget {
                 label: const Text('Desconectar'),
               ),
             ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _AntUsbCard extends StatelessWidget {
+  const _AntUsbCard({required this.bleManager});
+
+  final BleManager bleManager;
+
+  @override
+  Widget build(BuildContext context) {
+    final active = bleManager.isAntActive;
+    final busy = bleManager.isAntBusy;
+    final statusColor = active
+        ? const Color(0xFF38BDF8)
+        : (busy ? QueimaiTheme.warning : QueimaiTheme.textSecondary);
+    final statusLabel = active
+        ? 'ANT+ Ativo'
+        : (busy ? 'Conectando...' : 'Desconectado');
+
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Icon(Icons.settings_input_antenna_rounded, color: statusColor),
+                const SizedBox(width: 10),
+                const Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Dongle ANT+ USB',
+                        style: TextStyle(
+                          fontWeight: FontWeight.w700,
+                          fontSize: 15,
+                        ),
+                      ),
+                      SizedBox(height: 2),
+                      Text(
+                        'Suporta rolo FE-C (com ERG), medidor de potência e cinta cardíaca ANT+.',
+                        style: TextStyle(
+                          color: QueimaiTheme.textSecondary,
+                          fontSize: 12,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 8),
+                StatusChip(label: statusLabel, color: statusColor),
+              ],
+            ),
+            if (bleManager.antStatusMessage != null) ...[
+              const SizedBox(height: 10),
+              Text(
+                bleManager.antStatusMessage!,
+                style: TextStyle(
+                  color: active ? QueimaiTheme.success : QueimaiTheme.textSecondary,
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ],
+            if (active &&
+                (bleManager.antTrainerDeviceId != null ||
+                    bleManager.antHrDeviceId != null)) ...[
+              const SizedBox(height: 10),
+              Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                children: [
+                  if (bleManager.antTrainerDeviceId != null)
+                    StatusChip(
+                      label: 'Rolo #${bleManager.antTrainerDeviceId}',
+                      color: QueimaiTheme.primary,
+                      icon: Icons.directions_bike_rounded,
+                    ),
+                  if (bleManager.antHrDeviceId != null)
+                    StatusChip(
+                      label: 'Cinta #${bleManager.antHrDeviceId}',
+                      color: QueimaiTheme.danger,
+                      icon: Icons.favorite_rounded,
+                    ),
+                ],
+              ),
+            ],
+            const SizedBox(height: 14),
+            SizedBox(
+              width: double.infinity,
+              child: active
+                  ? OutlinedButton.icon(
+                      onPressed: busy ? null : bleManager.disconnectAntUsb,
+                      icon: const Icon(Icons.link_off_rounded, size: 18),
+                      label: Text(
+                        'Desconectar ${bleManager.antStickName ?? 'ANT+'}',
+                      ),
+                    )
+                  : FilledButton.icon(
+                      onPressed: busy ? null : bleManager.connectAntUsb,
+                      icon: busy
+                          ? const SizedBox(
+                              width: 18,
+                              height: 18,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                                color: Colors.white,
+                              ),
+                            )
+                          : const Icon(Icons.usb_rounded, size: 20),
+                      label: Text(
+                        busy ? 'Conectando dongle...' : 'Conectar Dongle ANT+',
+                      ),
+                    ),
+            ),
           ],
         ),
       ),

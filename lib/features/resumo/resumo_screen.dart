@@ -52,6 +52,13 @@ class _ResumoScreenState extends State<ResumoScreen> {
   }
 
   Future<void> _handleDelete(BuildContext context) async {
+    final confirmed = await Navigator.of(context).push<bool>(
+      MaterialPageRoute<bool>(
+        builder: (_) => _ConfirmarExclusaoTreinoScreen(treino: widget.treino),
+      ),
+    );
+    if (confirmed != true) return;
+
     await widget.historyStore.deleteTreino(widget.treino.id);
     if (context.mounted) {
       Navigator.of(context).pop();
@@ -189,6 +196,103 @@ class _ResumoScreenState extends State<ResumoScreen> {
             ),
           );
         },
+      ),
+    );
+  }
+}
+
+class _ConfirmarExclusaoTreinoScreen extends StatelessWidget {
+  const _ConfirmarExclusaoTreinoScreen({required this.treino});
+
+  final Treino treino;
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text(
+          'Excluir treino',
+          style: TextStyle(fontWeight: FontWeight.w800),
+        ),
+      ),
+      body: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 720),
+          child: ListView(
+            padding: const EdgeInsets.fromLTRB(20, 24, 20, 32),
+            children: [
+              Card(
+                child: Padding(
+                  padding: const EdgeInsets.all(22),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Container(
+                        width: 48,
+                        height: 48,
+                        decoration: BoxDecoration(
+                          color: QueimaiTheme.danger.withValues(alpha: 0.14),
+                          borderRadius: BorderRadius.circular(14),
+                        ),
+                        child: const Icon(
+                          Icons.delete_outline_rounded,
+                          color: QueimaiTheme.danger,
+                          size: 26,
+                        ),
+                      ),
+                      const SizedBox(height: 16),
+                      const Text(
+                        'Deseja realmente excluir este treino?',
+                        style: TextStyle(
+                          fontSize: 19,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      Text(
+                        '${Treino.formatDateShort(treino.fim)} · ${treino.kcal.round()} kcal · ${Treino.formatDuration(treino.duracaoAtivaSeg)}',
+                        style: const TextStyle(
+                          color: QueimaiTheme.textPrimary,
+                          fontSize: 14,
+                          fontWeight: FontWeight.w600,
+                          fontFeatures: QueimaiTheme.tabularFigures,
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      const Text(
+                        'Ele será removido permanentemente do seu histórico local neste aparelho.',
+                        style: TextStyle(
+                          color: QueimaiTheme.textSecondary,
+                          fontSize: 13,
+                          height: 1.4,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              const SizedBox(height: 20),
+              FilledButton.icon(
+                onPressed: () => Navigator.of(context).pop(true),
+                style: FilledButton.styleFrom(
+                  backgroundColor: QueimaiTheme.danger,
+                  foregroundColor: Colors.white,
+                  minimumSize: const Size(double.infinity, 54),
+                ),
+                icon: const Icon(Icons.delete_forever_rounded),
+                label: const Text('Sim, excluir treino'),
+              ),
+              const SizedBox(height: 10),
+              OutlinedButton(
+                onPressed: () => Navigator.of(context).pop(false),
+                style: OutlinedButton.styleFrom(
+                  minimumSize: const Size(double.infinity, 50),
+                ),
+                child: const Text('Cancelar'),
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }

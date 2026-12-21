@@ -76,9 +76,9 @@ class _PedalandoScreenState extends State<PedalandoScreen> {
         ),
         actions: [
           IconButton(
-            tooltip: 'Sensores Bluetooth',
+            tooltip: 'Configurações e sensores',
             onPressed: () => _openConectar(context),
-            icon: const Icon(Icons.bluetooth_rounded),
+            icon: const Icon(Icons.settings_rounded),
           ),
         ],
       ),
@@ -236,26 +236,42 @@ class _ConnectionStatusRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final (label, color, icon) = switch (bleManager.trainerStatus) {
+    final (label, color, icon, protocolTag) = switch (bleManager.trainerStatus) {
+      BleConnectionStatus.connected when bleManager.isAntActive => (
+        bleManager.connectedTrainerName ?? 'Rolo ANT+ conectado',
+        const Color(0xFF38BDF8),
+        Icons.settings_input_antenna_rounded,
+        'ANT+',
+      ),
+      BleConnectionStatus.connected when bleManager.isSimulatorActive => (
+        bleManager.connectedTrainerName ?? 'Simulador ativo',
+        QueimaiTheme.primary,
+        Icons.bolt_rounded,
+        'SIM',
+      ),
       BleConnectionStatus.connected => (
         bleManager.connectedTrainerName ?? 'Rolo conectado',
         QueimaiTheme.success,
         Icons.bluetooth_connected_rounded,
+        'BLE',
       ),
       BleConnectionStatus.reconnecting => (
         'Reconectando ao rolo... (dados preservados)',
         QueimaiTheme.warning,
         Icons.sync_rounded,
+        null,
       ),
       BleConnectionStatus.connecting => (
         'Conectando ao rolo...',
         QueimaiTheme.warning,
         Icons.bluetooth_searching_rounded,
+        null,
       ),
       BleConnectionStatus.disconnected => (
         'Sem rolo conectado — toque para conectar',
         QueimaiTheme.textSecondary,
-        Icons.bluetooth_disabled_rounded,
+        Icons.settings_rounded,
+        null,
       ),
     };
 
@@ -285,6 +301,11 @@ class _ConnectionStatusRow extends StatelessWidget {
                 ),
               ),
             ),
+            if (protocolTag != null) ...[
+              const SizedBox(width: 8),
+              StatusChip(label: protocolTag, color: color),
+            ],
+            const SizedBox(width: 4),
             const Icon(
               Icons.chevron_right_rounded,
               color: QueimaiTheme.textSecondary,

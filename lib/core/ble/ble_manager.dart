@@ -3,6 +3,9 @@ import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter_blue_plus/flutter_blue_plus.dart';
+import 'package:queimai/core/ant/ant_session.dart';
+import 'package:queimai/core/ant/ant_usb_transport.dart';
+import 'package:queimai/core/ant/libusb_ant_transport.dart';
 import 'package:queimai/core/ble/ble_device_store.dart';
 import 'package:queimai/core/ble/ble_models.dart';
 import 'package:queimai/core/ble/ble_uuids.dart';
@@ -10,17 +13,32 @@ import 'package:queimai/core/ble/ftms_control.dart';
 import 'package:queimai/core/ble/ftms_parser.dart';
 import 'package:queimai/core/ble/heart_rate_parser.dart';
 
-/// Central Bluetooth LE manager for FTMS smart trainers (0x1826 / 0x2AD2)
-/// and Heart Rate monitors (0x180D / 0x2A37), plus a built-in realistic
-/// ride simulator for testing without hardware.
+/// Central sensor manager for Bluetooth LE FTMS smart trainers (0x1826 / 0x2AD2),
+/// BLE Heart Rate monitors (0x180D / 0x2A37), Desktop USB ANT+ sticks
+/// (FE-C 0x11 / HRM 0x78 / Bike Power 0x0B), plus a built-in ride simulator.
 class BleManager extends ChangeNotifier {
-  BleManager({BleDeviceStore? store}) : _store = store ?? BleDeviceStore();
+  BleManager({
+    BleDeviceStore? store,
+    AntUsbTransport? antTransport,
+    bool enableDesktopAnt = true,
+  })  : _store = store ?? BleDeviceStore(),
+        _antTransport =
+            antTransport ?? (enableDesktopAnt ? createDesktopAntTransport() : null);
 
   static const Duration _packetStaleTimeout = Duration(seconds: 3);
   static const Duration _reconnectInterval = Duration(seconds: 3);
   static const int _maxReconnectAttempts = 10;
 
   final BleDeviceStore _store;
+  final AntUsbTransport? _antTransport;
+
+  AntSession? _antSession;
+  StreamSubscription<IndoorBikeData>? _antBikeSub;
+  StreamSubscription<HeartRateData>? _antHrSub;
+  bool _antActive = false;
+  bool _antBusy = false;
+  String? _antStickName;
+  String? _antStatusMessage;
 
   bool _initialized = false;
   bool _bleSupported = false;
@@ -34,6 +52,8 @@ class BleManager extends ChangeNotifier {
 
   SavedBleDevice? _lastTrainer;
   SavedBleDevice? _lastHeartRate;
+  bool _lastUseAnt = false;
+  bool _autoReconnectBlePending = false;
 
   BluetoothDevice? _trainerDevice;
   String? _connectedTrainerName;
@@ -106,10 +126,22 @@ class BleManager extends ChangeNotifier {
   bool get isSimulatorActive => _simulatorActive;
   int get simulatorBasePowerW => _simulatorBasePowerW;
 
-  /// Whether the connected trainer (or simulator) supports FTMS Control Point
-  /// (`0x2AD9`) for ERG target power control.
+  /// True on Desktop (macOS, Windows, Linux) where USB ANT+ sticks are supported.
+  bool get isAntDesktopSupported => _antTransport != null;
+  bool get isAntActive => _antActive;
+  bool get isAntBusy => _antBusy;
+  String? get antStickName => _antStickName;
+  String? get antStatusMessage => _antStatusMessage;
+  int? get antTrainerDeviceId =>
+      _antSession?.fecDeviceNumber ?? _antSession?.powerDeviceNumber;
+  int? get antHrDeviceId => _antSession?.hrmDeviceNumber;
+
+  /// Whether the connected trainer (BLE FTMS 0x2AD9, ANT+ FE-C, or Simulator)
+  /// supports ERG target power control.
   bool get supportsErgControl =>
-      _simulatorActive || (_controlPointChar != null && isTrainerConnected);
+      _simulatorActive ||
+      _antActive ||
+      (_controlPointChar != null && isTrainerConnected);
 
   /// Optional ERG mode (seguir potência alvo) — disabled by default.
   bool get ergEnabled => _ergEnabled;
@@ -146,11 +178,17 @@ class BleManager extends ChangeNotifier {
 
     _lastTrainer = await _store.loadLastTrainer();
     _lastHeartRate = await _store.loadLastHeartRate();
+    _lastUseAnt = await _store.loadLastUseAnt();
+    _autoReconnectBlePending = autoReconnectLast;
 
     _stalenessTimer ??= Timer.periodic(
       const Duration(seconds: 1),
       (_) => _checkStaleness(),
     );
+
+    if (autoReconnectLast && isAntDesktopSupported && _lastUseAnt) {
+      unawaited(connectAntUsb(silent: true));
+    }
 
     try {
       _bleSupported = await FlutterBluePlus.isSupported;
@@ -160,6 +198,9 @@ class BleManager extends ChangeNotifier {
           _adapterState = state;
           if (state != BluetoothAdapterState.on && _isScanning) {
             _isScanning = false;
+          }
+          if (state == BluetoothAdapterState.on && _autoReconnectBlePending) {
+            _triggerBleAutoReconnectOnce();
           }
           notifyListeners();
         });
@@ -173,16 +214,36 @@ class BleManager extends ChangeNotifier {
       }
     } catch (e) {
       _bleSupported = false;
-      _lastError = 'Bluetooth indisponível neste dispositivo.';
+      if (!isAntDesktopSupported) {
+        _lastError = 'Bluetooth indisponível neste dispositivo.';
+      }
     }
 
     notifyListeners();
 
-    if (autoReconnectLast &&
+    if (_autoReconnectBlePending &&
         _bleSupported &&
-        _adapterState == BluetoothAdapterState.on &&
+        _adapterState == BluetoothAdapterState.on) {
+      _triggerBleAutoReconnectOnce();
+    }
+  }
+
+  void _triggerBleAutoReconnectOnce() {
+    if (!_autoReconnectBlePending) return;
+    _autoReconnectBlePending = false;
+
+    if (!isAntActive &&
+        !_antBusy &&
+        !isSimulatorActive &&
+        _trainerStatus == BleConnectionStatus.disconnected &&
         _lastTrainer != null) {
-      unawaited(reconnectLastTrainer());
+      unawaited(reconnectLastTrainer(silent: true));
+    }
+    if (!isAntActive &&
+        !isSimulatorActive &&
+        _hrStatus == BleConnectionStatus.disconnected &&
+        _lastHeartRate != null) {
+      unawaited(reconnectLastHeartRate(silent: true));
     }
   }
 
@@ -286,9 +347,18 @@ class BleManager extends ChangeNotifier {
   }
 
   /// Connects to a discovered device as an FTMS trainer.
-  Future<bool> connectTrainerById(String deviceId, {String? name}) async {
+  Future<bool> connectTrainerById(
+    String deviceId, {
+    String? name,
+    bool silent = false,
+  }) async {
     stopSimulator();
-    _lastError = null;
+    if (_antActive) {
+      await disconnectAntUsb();
+    }
+    if (!silent) {
+      _lastError = null;
+    }
     _trainerManualDisconnect = false;
     _trainerReconnectTimer?.cancel();
     _trainerReconnectAttempts = 0;
@@ -299,20 +369,21 @@ class BleManager extends ChangeNotifier {
         _discoveredDevices[deviceId]?.name ??
         (device.platformName.isNotEmpty ? device.platformName : 'Rolo FTMS');
 
-    return _connectTrainerDevice(device, label);
+    return _connectTrainerDevice(device, label, silent: silent);
   }
 
   /// Reconnects to the last remembered FTMS trainer.
-  Future<bool> reconnectLastTrainer() async {
+  Future<bool> reconnectLastTrainer({bool silent = false}) async {
     final saved = _lastTrainer;
     if (saved == null) return false;
-    return connectTrainerById(saved.id, name: saved.name);
+    return connectTrainerById(saved.id, name: saved.name, silent: silent);
   }
 
   Future<bool> _connectTrainerDevice(
     BluetoothDevice device,
-    String label,
-  ) async {
+    String label, {
+    bool silent = false,
+  }) async {
     await stopScan();
     await _cleanupTrainerSubscriptions();
 
@@ -324,7 +395,7 @@ class BleManager extends ChangeNotifier {
     try {
       await device.connect(
         autoConnect: false,
-        timeout: const Duration(seconds: 10),
+        timeout: Duration(seconds: silent ? 6 : 10),
       );
 
       final services = await device.discoverServices();
@@ -336,8 +407,10 @@ class BleManager extends ChangeNotifier {
         await device.disconnect();
         _trainerStatus = BleConnectionStatus.disconnected;
         _connectedTrainerName = null;
-        _lastError =
-            '$label não expõe o serviço FTMS (0x1826). Verifique se é um rolo compatível.';
+        if (!silent) {
+          _lastError =
+              '$label não expõe o serviço FTMS (0x1826). Verifique se é um rolo compatível.';
+        }
         notifyListeners();
         return false;
       }
@@ -350,8 +423,10 @@ class BleManager extends ChangeNotifier {
         await device.disconnect();
         _trainerStatus = BleConnectionStatus.disconnected;
         _connectedTrainerName = null;
-        _lastError =
-            '$label não possui a característica Indoor Bike Data (0x2AD2).';
+        if (!silent) {
+          _lastError =
+              '$label não possui a característica Indoor Bike Data (0x2AD2).';
+        }
         notifyListeners();
         return false;
       }
@@ -392,6 +467,8 @@ class BleManager extends ChangeNotifier {
         name: label,
         kind: BleSensorKind.trainer,
       );
+      _lastUseAnt = false;
+      await _store.saveLastUseAnt(false);
       await _store.saveLastTrainer(id: device.remoteId.str, name: label);
       notifyListeners();
 
@@ -402,7 +479,10 @@ class BleManager extends ChangeNotifier {
       return true;
     } catch (e) {
       _trainerStatus = BleConnectionStatus.disconnected;
-      _lastError = 'Falha ao conectar em $label: $e';
+      _connectedTrainerName = null;
+      if (!silent) {
+        _lastError = 'Falha ao conectar em $label: $e';
+      }
       notifyListeners();
       return false;
     }
@@ -488,6 +568,15 @@ class BleManager extends ChangeNotifier {
       return;
     }
 
+    if (_antActive && _antSession != null) {
+      if (enabled) {
+        await _applyErgTargetToAnt();
+      } else {
+        await _releaseErgFromAnt();
+      }
+      return;
+    }
+
     if (!isTrainerConnected) {
       if (enabled) {
         _ergStatusMessage =
@@ -531,6 +620,15 @@ class BleManager extends ChangeNotifier {
     }
 
     notifyListeners();
+
+    if (_ergEnabled && _antActive && _antSession != null) {
+      _ergSendDebounceTimer?.cancel();
+      _ergSendDebounceTimer = Timer(
+        const Duration(milliseconds: 160),
+        () => unawaited(_applyErgTargetToAnt()),
+      );
+      return;
+    }
 
     if (_ergEnabled && isTrainerConnected && _controlPointChar != null) {
       _ergSendDebounceTimer?.cancel();
@@ -637,8 +735,14 @@ class BleManager extends ChangeNotifier {
   }
 
   /// Connects to a discovered device as a Heart Rate monitor (0x180D / 0x2A37).
-  Future<bool> connectHeartRateById(String deviceId, {String? name}) async {
-    _lastError = null;
+  Future<bool> connectHeartRateById(
+    String deviceId, {
+    String? name,
+    bool silent = false,
+  }) async {
+    if (!silent) {
+      _lastError = null;
+    }
     _hrManualDisconnect = false;
     _hrReconnectTimer?.cancel();
     _hrReconnectAttempts = 0;
@@ -651,19 +755,20 @@ class BleManager extends ChangeNotifier {
             ? device.platformName
             : 'Cinta Cardíaca');
 
-    return _connectHeartRateDevice(device, label);
+    return _connectHeartRateDevice(device, label, silent: silent);
   }
 
-  Future<bool> reconnectLastHeartRate() async {
+  Future<bool> reconnectLastHeartRate({bool silent = false}) async {
     final saved = _lastHeartRate;
     if (saved == null) return false;
-    return connectHeartRateById(saved.id, name: saved.name);
+    return connectHeartRateById(saved.id, name: saved.name, silent: silent);
   }
 
   Future<bool> _connectHeartRateDevice(
     BluetoothDevice device,
-    String label,
-  ) async {
+    String label, {
+    bool silent = false,
+  }) async {
     await stopScan();
     await _cleanupHrSubscriptions();
 
@@ -675,7 +780,7 @@ class BleManager extends ChangeNotifier {
     try {
       await device.connect(
         autoConnect: false,
-        timeout: const Duration(seconds: 10),
+        timeout: Duration(seconds: silent ? 6 : 10),
       );
 
       final services = await device.discoverServices();
@@ -687,7 +792,9 @@ class BleManager extends ChangeNotifier {
         await device.disconnect();
         _hrStatus = BleConnectionStatus.disconnected;
         _connectedHrName = null;
-        _lastError = '$label não expõe o serviço Heart Rate (0x180D).';
+        if (!silent) {
+          _lastError = '$label não expõe o serviço Heart Rate (0x180D).';
+        }
         notifyListeners();
         return false;
       }
@@ -700,8 +807,10 @@ class BleManager extends ChangeNotifier {
         await device.disconnect();
         _hrStatus = BleConnectionStatus.disconnected;
         _connectedHrName = null;
-        _lastError =
-            '$label não possui a característica Heart Rate Measurement (0x2A37).';
+        if (!silent) {
+          _lastError =
+              '$label não possui a característica Heart Rate Measurement (0x2A37).';
+        }
         notifyListeners();
         return false;
       }
@@ -728,7 +837,10 @@ class BleManager extends ChangeNotifier {
       return true;
     } catch (e) {
       _hrStatus = BleConnectionStatus.disconnected;
-      _lastError = 'Falha ao conectar na cinta $label: $e';
+      _connectedHrName = null;
+      if (!silent) {
+        _lastError = 'Falha ao conectar na cinta $label: $e';
+      }
       notifyListeners();
       return false;
     }
@@ -788,12 +900,15 @@ class BleManager extends ChangeNotifier {
   void _onRawIndoorBikeData(List<int> bytes) {
     final parsed = FtmsParser.parseIndoorBikeData(bytes);
     if (parsed == null) return;
+    _onParsedIndoorBikeData(parsed);
+  }
 
+  void _onParsedIndoorBikeData(IndoorBikeData parsed) {
     _lastTrainerPacketAt = parsed.timestamp;
     _latestBikeData = parsed;
     _bikeDataController.add(parsed);
 
-    // Some trainers relay heart rate inside 0x2AD2 when no dedicated HR strap is connected.
+    // Some trainers relay heart rate inside 0x2AD2 / FE-C when no dedicated HR strap is connected.
     if (parsed.heartRateBpm != null &&
         parsed.heartRateBpm! > 0 &&
         !isHeartRateConnected) {
@@ -814,11 +929,168 @@ class BleManager extends ChangeNotifier {
   void _onRawHeartRateData(List<int> bytes) {
     final parsed = HeartRateParser.parse(bytes);
     if (parsed == null) return;
+    _onParsedHeartRateData(parsed);
+  }
 
+  void _onParsedHeartRateData(HeartRateData parsed) {
     _lastHrPacketAt = parsed.timestamp;
     _latestHeartRateData = parsed;
     _hrDataController.add(parsed);
     notifyListeners();
+  }
+
+  // ---------------------------------------------------------------------------
+  // Desktop ANT+ USB (FE-C smart trainer + HRM + Bike Power)
+  // ---------------------------------------------------------------------------
+
+  /// Connects to an attached ANT+ USB dongle (0x0FCF:0x1008 / 0x1009) on
+  /// macOS, Windows, or Linux and listens for FE-C trainers, Power Meters, and
+  /// ANT+ Heart Rate monitors simultaneously.
+  Future<bool> connectAntUsb({bool silent = false}) async {
+    final transport = _antTransport;
+    if (transport == null) {
+      if (!silent) {
+        _lastError =
+            'ANT+ USB está disponível apenas no Desktop (macOS, Windows e Linux).';
+      }
+      notifyListeners();
+      return false;
+    }
+
+    stopSimulator();
+    if (!silent) {
+      _lastError = null;
+    }
+    _antBusy = true;
+    _antStatusMessage = 'Abrindo dongle ANT+ USB...';
+    notifyListeners();
+
+    try {
+      await _cleanupAntSubscriptions();
+      final session = AntSession(transport: transport);
+      final info = await session.start();
+
+      _antSession = session;
+      _antActive = true;
+      _lastUseAnt = true;
+      await _store.saveLastUseAnt(true);
+      _antStickName = info.name;
+      _antStatusMessage =
+          '${info.name} ativo — ouvindo rolo FE-C e cinta ANT+. Dê uma girada no pedal.';
+
+      _trainerStatus = BleConnectionStatus.connected;
+      _connectedTrainerName = 'ANT+ (${info.name})';
+
+      _antBikeSub = session.bikeDataStream.listen((data) {
+        final devId = session.fecDeviceNumber ?? session.powerDeviceNumber;
+        if (devId != null) {
+          _connectedTrainerName = session.fecDeviceNumber != null
+              ? 'Rolo ANT+ FE-C #$devId'
+              : 'Medidor ANT+ #$devId';
+          _antStatusMessage = 'Recebendo dados do sensor ANT+ #$devId';
+        }
+        _onParsedIndoorBikeData(data);
+      });
+
+      _antHrSub = session.heartRateStream.listen((hr) {
+        final hrId = session.hrmDeviceNumber;
+        _hrStatus = BleConnectionStatus.connected;
+        _connectedHrName =
+            hrId != null ? 'Cinta ANT+ #$hrId' : 'Cinta ANT+ HRM';
+        _onParsedHeartRateData(hr);
+      });
+
+      if (_ergEnabled) {
+        unawaited(_applyErgTargetToAnt());
+      }
+
+      notifyListeners();
+      return true;
+    } catch (e) {
+      _antActive = false;
+      _antStickName = null;
+      _antStatusMessage = null;
+      if (!silent) {
+        _lastError = 'ANT+ USB: $e';
+      }
+      notifyListeners();
+      return false;
+    } finally {
+      _antBusy = false;
+      notifyListeners();
+    }
+  }
+
+  Future<void> disconnectAntUsb({bool forgetPreference = true}) async {
+    await _cleanupAntSubscriptions();
+    if (forgetPreference) {
+      _lastUseAnt = false;
+      await _store.saveLastUseAnt(false);
+    }
+    if (_antActive) {
+      _antActive = false;
+      _antStickName = null;
+      _antStatusMessage = null;
+      _trainerStatus = BleConnectionStatus.disconnected;
+      _connectedTrainerName = null;
+      _latestBikeData = null;
+      _lastTrainerPacketAt = null;
+      if (_hrDevice == null) {
+        _hrStatus = BleConnectionStatus.disconnected;
+        _connectedHrName = null;
+        _latestHeartRateData = null;
+        _lastHrPacketAt = null;
+      }
+      notifyListeners();
+    }
+  }
+
+  Future<void> _cleanupAntSubscriptions() async {
+    await _antBikeSub?.cancel();
+    _antBikeSub = null;
+    await _antHrSub?.cancel();
+    _antHrSub = null;
+    final session = _antSession;
+    _antSession = null;
+    if (session != null) {
+      await session.stop();
+      session.dispose();
+    }
+  }
+
+  Future<void> _applyErgTargetToAnt() async {
+    final session = _antSession;
+    if (session == null || !_antActive) return;
+
+    _ergBusy = true;
+    _ergStatusMessage = 'Enviando alvo ANT+ FE-C: $_ergTargetPowerW W...';
+    notifyListeners();
+    try {
+      await session.setErgTargetPower(_ergTargetPowerW);
+      _ergStatusMessage = 'ERG ANT+ FE-C ativo: seguindo $_ergTargetPowerW W';
+    } catch (e) {
+      _ergStatusMessage = 'Erro ao enviar ERG ANT+: $e';
+    } finally {
+      _ergBusy = false;
+      notifyListeners();
+    }
+  }
+
+  Future<void> _releaseErgFromAnt() async {
+    final session = _antSession;
+    if (session == null || !_antActive) return;
+
+    _ergBusy = true;
+    notifyListeners();
+    try {
+      await session.releaseErg();
+      _ergStatusMessage = null;
+    } catch (_) {
+      _ergStatusMessage = null;
+    } finally {
+      _ergBusy = false;
+      notifyListeners();
+    }
   }
 
   void _checkStaleness() {
@@ -962,6 +1234,9 @@ class BleManager extends ChangeNotifier {
     _controlPointSub?.cancel();
     _hrDataSub?.cancel();
     _hrStateSub?.cancel();
+    _antBikeSub?.cancel();
+    _antHrSub?.cancel();
+    _antSession?.dispose();
     _bikeDataController.close();
     _hrDataController.close();
     super.dispose();
