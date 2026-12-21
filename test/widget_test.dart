@@ -98,10 +98,15 @@ void main() {
 
     expect(find.text('Treino finalizado!'), findsOneWidget);
     expect(find.text('Compartilhar para postar'), findsOneWidget);
+    expect(find.text('Salvar .FIT em Downloads'), findsOneWidget);
     expect(historyStore.treinos, hasLength(1));
+    expect(historyStore.treinos.first.fitFilePath, isNotNull);
 
     // Return to InicioScreen and verify history card updated
-    await tester.tap(find.text('Início'));
+    final homeButton = find.text('Início');
+    await tester.scrollUntilVisible(homeButton, 200);
+    await tester.pumpAndSettle();
+    await tester.tap(homeButton);
     await tester.pumpAndSettle();
 
     expect(find.text('Ver todos (1)'), findsOneWidget);

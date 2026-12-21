@@ -1,7 +1,10 @@
 import 'package:flutter/material.dart';
 import 'package:queimai/core/ble/ble_manager.dart';
 import 'package:queimai/core/ble/ble_models.dart';
+import 'package:queimai/core/fit/fit_encoder.dart';
 import 'package:queimai/core/models/route_track.dart';
+import 'package:queimai/core/models/workout_plan.dart';
+import 'package:queimai/core/storage/perfil_store.dart';
 import 'package:queimai/core/storage/treino_history_store.dart';
 import 'package:queimai/core/theme/queimai_theme.dart';
 import 'package:queimai/features/conectar/conectar_screen.dart';
@@ -13,25 +16,33 @@ import 'package:queimai/widgets/numero_grande.dart';
 import 'package:queimai/widgets/route_elevation_canvas.dart';
 import 'package:queimai/widgets/route_map_canvas.dart';
 import 'package:queimai/widgets/status_chip.dart';
+import 'package:queimai/widgets/workout_chart_canvas.dart';
 
 /// Main live cycling computer screen.
 ///
-/// When simulating a route ([activeRoute] != null), displays a horizontal
-/// [PageView] where Page 1 focuses on the live virtual GPS route map + grade
-/// and Page 2 shows the full cycling computer metrics.
+/// When simulating a route ([activeRoute]) or executing a structured ERG
+/// workout ([activeWorkout]), displays a horizontal [PageView] where Page 1
+/// focuses on the route map / workout interval chart and Page 2 shows full
+/// cycling computer telemetry.
 class PedalandoScreen extends StatefulWidget {
   const PedalandoScreen({
     super.key,
     required this.bleManager,
     required this.historyStore,
+    this.perfilStore,
     this.activeRoute,
+    this.activeWorkout,
     this.gradeDifficultyScale = 1.0,
+    this.loopRoute = true,
   });
 
   final BleManager bleManager;
   final TreinoHistoryStore historyStore;
+  final PerfilStore? perfilStore;
   final RouteTrack? activeRoute;
+  final WorkoutPlan? activeWorkout;
   final double gradeDifficultyScale;
+  final bool loopRoute;
 
   @override
   State<PedalandoScreen> createState() => _PedalandoScreenState();
@@ -48,8 +59,11 @@ class _PedalandoScreenState extends State<PedalandoScreen> {
     _pageController = PageController();
     _viewModel = PedalandoViewModel(
       bleManager: widget.bleManager,
+      perfilStore: widget.perfilStore,
       activeRoute: widget.activeRoute,
+      activeWorkout: widget.activeWorkout,
       gradeDifficultyScale: widget.gradeDifficultyScale,
+      loopRoute: widget.loopRoute,
     );
   }
 
@@ -79,7 +93,19 @@ class _PedalandoScreenState extends State<PedalandoScreen> {
   }
 
   Future<void> _finishRide(BuildContext context) async {
-    final treino = _viewModel.buildTreino();
+    var treino = _viewModel.buildTreino();
+    final amostras = _viewModel.amostras;
+
+    try {
+      final fitPath = await FitEncoder.saveActivityToDevice(
+        treino: treino,
+        amostras: amostras,
+      );
+      treino = treino.copyWith(fitFilePath: fitPath);
+    } catch (_) {
+      // Ignore file-system errors in test/unsupported environments.
+    }
+
     await widget.historyStore.addTreino(treino);
     _viewModel.resetSession();
 
@@ -97,11 +123,16 @@ class _PedalandoScreenState extends State<PedalandoScreen> {
   @override
   Widget build(BuildContext context) {
     final hasRoute = _viewModel.hasActiveRoute;
+    final hasWorkout = _viewModel.hasActiveWorkout;
+    final hasDualPages = hasRoute || hasWorkout;
 
     return ListenableBuilder(
       listenable: _viewModel,
       builder: (context, _) {
         final isLocked = _viewModel.sessionState != RideSessionState.idle;
+        final titleText = hasRoute
+            ? _viewModel.activeRoute!.name
+            : (hasWorkout ? _viewModel.activeWorkout!.name : 'Pedalando');
 
         return PopScope(
           canPop: !isLocked,
@@ -109,7 +140,7 @@ class _PedalandoScreenState extends State<PedalandoScreen> {
             appBar: AppBar(
               automaticallyImplyLeading: !isLocked,
               title: Text(
-                hasRoute ? _viewModel.activeRoute!.name : 'Pedalando',
+                titleText,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: const TextStyle(fontWeight: FontWeight.w800),
@@ -122,7 +153,7 @@ class _PedalandoScreenState extends State<PedalandoScreen> {
                 ),
               ],
             ),
-            body: !hasRoute
+            body: !hasDualPages
                 ? _buildMetricsPage(context)
                 : Column(
                     children: [
@@ -135,6 +166,11 @@ class _PedalandoScreenState extends State<PedalandoScreen> {
                               valueListenable: _currentPage,
                               builder: (context, pageIndex, _) {
                                 return _RidePageSwitcher(
+                                  firstLabel:
+                                      hasRoute ? 'Mapa da rota' : 'Treino (ERG)',
+                                  firstIcon: hasRoute
+                                      ? Icons.route_rounded
+                                      : Icons.bar_chart_rounded,
                                   currentIndex: pageIndex,
                                   onSelect: _goToPage,
                                 );
@@ -148,7 +184,10 @@ class _PedalandoScreenState extends State<PedalandoScreen> {
                           controller: _pageController,
                           onPageChanged: (index) => _currentPage.value = index,
                           children: [
-                            _buildRouteMapPage(context),
+                            if (hasRoute)
+                              _buildRouteMapPage(context)
+                            else
+                              _buildWorkoutPage(context),
                             _buildMetricsPage(context),
                           ],
                         ),
@@ -158,6 +197,286 @@ class _PedalandoScreenState extends State<PedalandoScreen> {
           ),
         );
       },
+    );
+  }
+
+  Widget _buildWorkoutPage(BuildContext context) {
+    final workout = _viewModel.activeWorkout!;
+    final progress = _viewModel.workoutProgress!;
+    final ftpW = _viewModel.perfil.ftpW;
+    final zoneColor = QueimaiTheme.colorForPowerZone(progress.targetZone);
+    final powerColor = QueimaiTheme.colorForPowerZone(
+      _viewModel.currentPowerZone,
+    );
+    final nextBlock = progress.nextBlock;
+    final nextWatts = nextBlock?.targetWattsAt(
+      progressInBlock: 0.0,
+      ftpW: ftpW,
+      biasScale: _viewModel.workoutBiasScale,
+    );
+    final biasPct = (_viewModel.workoutBiasScale * 100).round();
+
+    return Center(
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 720),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 2, 16, 16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              // Compact live telemetry strip
+              Row(
+                children: [
+                  Expanded(
+                    child: _CompactMetricChip(
+                      label: 'ATUAL',
+                      value: '${_viewModel.currentPowerW} W',
+                      accentColor: powerColor,
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: _CompactMetricChip(
+                      label: 'ALVO ERG',
+                      value: '${progress.targetWatts} W',
+                      accentColor: zoneColor,
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: _CompactMetricChip(
+                      label: 'CADÊNCIA',
+                      value: '${_viewModel.currentCadenceRpm.round()} rpm',
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              // Current interval hero card
+              Container(
+                padding: const EdgeInsets.all(16),
+                decoration: BoxDecoration(
+                  color: QueimaiTheme.surface,
+                  borderRadius: BorderRadius.circular(18),
+                  border: Border.all(
+                    color: zoneColor.withValues(alpha: 0.55),
+                    width: 1.6,
+                  ),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            progress.finished
+                                ? 'Treino concluído!'
+                                : progress.block.label,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              fontSize: 16,
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        StatusChip(
+                          label:
+                              '${progress.targetZone.code} · ${progress.targetZone.label}',
+                          color: zoneColor,
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.baseline,
+                      textBaseline: TextBaseline.alphabetic,
+                      children: [
+                        Expanded(
+                          child: FittedBox(
+                            fit: BoxFit.scaleDown,
+                            alignment: Alignment.centerLeft,
+                            child: Text(
+                              PedalandoViewModel.formatDuration(
+                                progress.blockRemainingSeconds,
+                              ),
+                              style: TextStyle(
+                                color: zoneColor,
+                                fontSize: 54,
+                                fontWeight: FontWeight.w900,
+                                height: 1.0,
+                                fontFeatures: QueimaiTheme.tabularFigures,
+                              ),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        Column(
+                          crossAxisAlignment: CrossAxisAlignment.end,
+                          children: [
+                            Text(
+                              'Bloco ${progress.blockIndex + 1}/${workout.blocks.length}',
+                              style: const TextStyle(
+                                fontSize: 13,
+                                fontWeight: FontWeight.w700,
+                                fontFeatures: QueimaiTheme.tabularFigures,
+                              ),
+                            ),
+                            Text(
+                              'Restam ${PedalandoViewModel.formatDuration(progress.totalRemainingSeconds)}',
+                              style: const TextStyle(
+                                color: QueimaiTheme.textSecondary,
+                                fontSize: 12,
+                                fontFeatures: QueimaiTheme.tabularFigures,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                    if (nextBlock != null) ...[
+                      const SizedBox(height: 8),
+                      Text(
+                        'Próximo: ${nextBlock.label} · $nextWatts W (${PedalandoViewModel.formatDuration(nextBlock.durationSeconds)})',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          color: QueimaiTheme.textSecondary,
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                          fontFeatures: QueimaiTheme.tabularFigures,
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+              const SizedBox(height: 10),
+              // Hero workout interval bar chart
+              Expanded(
+                child: Container(
+                  padding: const EdgeInsets.fromLTRB(10, 12, 10, 6),
+                  decoration: BoxDecoration(
+                    color: QueimaiTheme.surface,
+                    borderRadius: BorderRadius.circular(18),
+                    border: Border.all(color: QueimaiTheme.border),
+                  ),
+                  child: Stack(
+                    children: [
+                      Positioned.fill(
+                        child: WorkoutChartCanvas(
+                          workout: workout,
+                          ftpW: ftpW,
+                          elapsedSeconds: progress.elapsedSeconds,
+                          biasScale: _viewModel.workoutBiasScale,
+                        ),
+                      ),
+                      Positioned(
+                        left: 4,
+                        top: 0,
+                        child: StatusChip(
+                          label:
+                              '${(progress.overallProgress * 100).round()}% concluído',
+                          color: QueimaiTheme.primary,
+                        ),
+                      ),
+                      if (_viewModel.currentHeartRateBpm != null)
+                        Positioned(
+                          right: 4,
+                          top: 0,
+                          child: StatusChip(
+                            label: '${_viewModel.currentHeartRateBpm} bpm',
+                            color: QueimaiTheme.danger,
+                            icon: Icons.favorite_rounded,
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+              const SizedBox(height: 10),
+              // Intensity bias & skip block strip
+              Row(
+                children: [
+                  Expanded(
+                    child: OutlinedButton(
+                      onPressed: () => _viewModel.adjustWorkoutBias(-0.05),
+                      style: OutlinedButton.styleFrom(
+                        minimumSize: const Size(0, 44),
+                        padding: const EdgeInsets.symmetric(horizontal: 6),
+                      ),
+                      child: const FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Text('-5%'),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  Container(
+                    height: 44,
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                    alignment: Alignment.center,
+                    decoration: BoxDecoration(
+                      color: QueimaiTheme.surface,
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: QueimaiTheme.border),
+                    ),
+                    child: Text(
+                      '$biasPct%',
+                      style: const TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w800,
+                        fontFeatures: QueimaiTheme.tabularFigures,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: OutlinedButton(
+                      onPressed: () => _viewModel.adjustWorkoutBias(0.05),
+                      style: OutlinedButton.styleFrom(
+                        minimumSize: const Size(0, 44),
+                        padding: const EdgeInsets.symmetric(horizontal: 6),
+                      ),
+                      child: const FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Text('+5%'),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    flex: 2,
+                    child: OutlinedButton.icon(
+                      onPressed: progress.finished
+                          ? null
+                          : _viewModel.skipWorkoutBlock,
+                      style: OutlinedButton.styleFrom(
+                        minimumSize: const Size(0, 44),
+                        padding: const EdgeInsets.symmetric(horizontal: 8),
+                      ),
+                      icon: const Icon(Icons.skip_next_rounded, size: 18),
+                      label: const FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Text('Pular bloco'),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              _RideActionBar(
+                state: _viewModel.sessionState,
+                onStartOrResume: _viewModel.startOrResume,
+                onPause: _viewModel.pause,
+                onFinish: () => _finishRide(context),
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 
@@ -296,9 +615,13 @@ class _PedalandoScreenState extends State<PedalandoScreen> {
                         left: 12,
                         top: 12,
                         child: StatusChip(
-                          label: '${completedPct.toStringAsFixed(0)}% percorrido',
+                          label: _viewModel.loopRoute
+                              ? 'Volta ${pos.lapNumber} · ${completedPct.toStringAsFixed(0)}%'
+                              : '${completedPct.toStringAsFixed(0)}% percorrido',
                           color: QueimaiTheme.primary,
-                          icon: Icons.my_location_rounded,
+                          icon: _viewModel.loopRoute
+                              ? Icons.loop_rounded
+                              : Icons.my_location_rounded,
                         ),
                       ),
                       if (_viewModel.currentHeartRateBpm != null)
@@ -482,10 +805,14 @@ class _PedalandoScreenState extends State<PedalandoScreen> {
 
 class _RidePageSwitcher extends StatelessWidget {
   const _RidePageSwitcher({
+    required this.firstLabel,
+    required this.firstIcon,
     required this.currentIndex,
     required this.onSelect,
   });
 
+  final String firstLabel;
+  final IconData firstIcon;
   final int currentIndex;
   final ValueChanged<int> onSelect;
 
@@ -502,8 +829,8 @@ class _RidePageSwitcher extends StatelessWidget {
         children: [
           Expanded(
             child: _SwitcherPill(
-              label: 'Mapa da rota',
-              icon: Icons.route_rounded,
+              label: firstLabel,
+              icon: firstIcon,
               selected: currentIndex == 0,
               onTap: () => onSelect(0),
             ),

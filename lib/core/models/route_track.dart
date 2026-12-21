@@ -29,11 +29,12 @@ class RoutePosition {
     required this.headingRadians,
     required this.segmentIndex,
     required this.finished,
+    this.lapNumber = 1,
   });
 
   final double distanceM;
 
-  /// Completion fraction in `[0.0, 1.0]`.
+  /// Completion fraction in `[0.0, 1.0]` for the current lap.
   final double progress;
 
   final double lat;
@@ -48,6 +49,9 @@ class RoutePosition {
   final int segmentIndex;
 
   final bool finished;
+
+  /// Current lap number (1-indexed; increments automatically when looping).
+  final int lapNumber;
 }
 
 /// Parsed GPS + elevation cycling route ready for indoor grade simulation and
@@ -80,7 +84,10 @@ class RouteTrack {
   double get totalDistanceKm => totalDistanceM / 1000.0;
 
   /// Computes the interpolated rider position at [distanceM] along the route.
-  RoutePosition positionAt(double distanceM) {
+  ///
+  /// When [loop] is `true`, crossing [totalDistanceM] wraps cleanly back to
+  /// `0 m` and increments [RoutePosition.lapNumber].
+  RoutePosition positionAt(double distanceM, {bool loop = false}) {
     if (points.isEmpty) {
       return const RoutePosition(
         distanceM: 0,
@@ -92,6 +99,7 @@ class RouteTrack {
         headingRadians: 0,
         segmentIndex: 0,
         finished: true,
+        lapNumber: 1,
       );
     }
 
@@ -106,12 +114,25 @@ class RouteTrack {
         gradePercent: p.gradePercent,
         headingRadians: 0,
         segmentIndex: 0,
-        finished: true,
+        finished: !loop,
+        lapNumber: 1,
       );
     }
 
-    final clamped = distanceM.clamp(0.0, totalDistanceM);
-    final finished = distanceM >= totalDistanceM;
+    final safeDist = distanceM < 0 ? 0.0 : distanceM;
+    final int lapNumber;
+    final double clamped;
+    final bool finished;
+
+    if (loop) {
+      lapNumber = (safeDist ~/ totalDistanceM) + 1;
+      clamped = safeDist % totalDistanceM;
+      finished = false;
+    } else {
+      lapNumber = 1;
+      clamped = safeDist.clamp(0.0, totalDistanceM);
+      finished = safeDist >= totalDistanceM;
+    }
     final progress = (clamped / totalDistanceM).clamp(0.0, 1.0);
 
     // Binary search for segment containing clamped distance.
@@ -152,6 +173,7 @@ class RouteTrack {
       headingRadians: heading,
       segmentIndex: low,
       finished: finished,
+      lapNumber: lapNumber,
     );
   }
 }

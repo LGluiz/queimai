@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:queimai/core/models/treino.dart';
@@ -54,9 +55,22 @@ class TreinoHistoryStore extends ChangeNotifier {
   }
 
   Future<void> deleteTreino(String id) async {
+    final removed = _treinos.where((t) => t.id == id).toList();
     _treinos.removeWhere((t) => t.id == id);
     notifyListeners();
     await _persist();
+
+    for (final item in removed) {
+      final path = item.fitFilePath;
+      if (path != null && path.isNotEmpty) {
+        try {
+          final file = File(path);
+          if (file.existsSync()) {
+            await file.delete();
+          }
+        } catch (_) {}
+      }
+    }
   }
 
   Future<void> _persist() async {

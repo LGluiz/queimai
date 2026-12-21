@@ -15,6 +15,8 @@ class Treino {
     required this.kcal,
     required this.kj,
     this.ergAlvoW,
+    this.fitFilePath,
+    this.atividadeNome,
   });
 
   final String id;
@@ -31,6 +33,32 @@ class Treino {
   final double kcal;
   final double kj;
   final int? ergAlvoW;
+  final String? fitFilePath;
+  final String? atividadeNome;
+
+  Treino copyWith({
+    String? fitFilePath,
+    String? atividadeNome,
+  }) {
+    return Treino(
+      id: id,
+      inicio: inicio,
+      fim: fim,
+      duracaoAtivaSeg: duracaoAtivaSeg,
+      duracaoTotalSeg: duracaoTotalSeg,
+      distanciaKm: distanciaKm,
+      potenciaMediaW: potenciaMediaW,
+      potenciaMaxW: potenciaMaxW,
+      cadenciaMediaRpm: cadenciaMediaRpm,
+      fcMediaBpm: fcMediaBpm,
+      fcMaxBpm: fcMaxBpm,
+      kcal: kcal,
+      kj: kj,
+      ergAlvoW: ergAlvoW,
+      fitFilePath: fitFilePath ?? this.fitFilePath,
+      atividadeNome: atividadeNome ?? this.atividadeNome,
+    );
+  }
 
   Map<String, dynamic> toJson() {
     return {
@@ -48,6 +76,8 @@ class Treino {
       'kcal': kcal,
       'kj': kj,
       'ergAlvoW': ergAlvoW,
+      'fitFilePath': fitFilePath,
+      'atividadeNome': atividadeNome,
     };
   }
 
@@ -68,6 +98,8 @@ class Treino {
       kcal: (json['kcal'] as num?)?.toDouble() ?? 0,
       kj: (json['kj'] as num?)?.toDouble() ?? 0,
       ergAlvoW: (json['ergAlvoW'] as num?)?.toInt(),
+      fitFilePath: json['fitFilePath'] as String?,
+      atividadeNome: json['atividadeNome'] as String?,
     );
   }
 

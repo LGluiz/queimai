@@ -2,9 +2,10 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:queimai/core/ble/ble_manager.dart';
+import 'package:queimai/core/storage/perfil_store.dart';
+import 'package:queimai/core/storage/treino_history_store.dart';
 import 'package:queimai/core/theme/queimai_theme.dart';
 import 'package:queimai/features/inicio/inicio_screen.dart';
-import 'package:queimai/core/storage/treino_history_store.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -12,10 +13,17 @@ void main() {
 }
 
 class QueimaiApp extends StatefulWidget {
-  const QueimaiApp({super.key, this.bleManager, this.historyStore, this.initializeBle = true});
+  const QueimaiApp({
+    super.key,
+    this.bleManager,
+    this.historyStore,
+    this.perfilStore,
+    this.initializeBle = true,
+  });
 
   final BleManager? bleManager;
   final TreinoHistoryStore? historyStore;
+  final PerfilStore? perfilStore;
   final bool initializeBle;
 
   @override
@@ -27,6 +35,8 @@ class _QueimaiAppState extends State<QueimaiApp> {
   late final bool _ownsBleManager;
   late final TreinoHistoryStore _historyStore;
   late final bool _ownsHistoryStore;
+  late final PerfilStore _perfilStore;
+  late final bool _ownsPerfilStore;
 
   @override
   void initState() {
@@ -35,8 +45,11 @@ class _QueimaiAppState extends State<QueimaiApp> {
     _bleManager = widget.bleManager ?? BleManager();
     _ownsHistoryStore = widget.historyStore == null;
     _historyStore = widget.historyStore ?? TreinoHistoryStore();
+    _ownsPerfilStore = widget.perfilStore == null;
+    _perfilStore = widget.perfilStore ?? PerfilStore();
 
     unawaited(_historyStore.load());
+    unawaited(_perfilStore.load());
     if (widget.initializeBle) {
       unawaited(_bleManager.initialize(autoReconnectLast: true));
     }
@@ -50,6 +63,9 @@ class _QueimaiAppState extends State<QueimaiApp> {
     if (_ownsHistoryStore) {
       _historyStore.dispose();
     }
+    if (_ownsPerfilStore) {
+      _perfilStore.dispose();
+    }
     super.dispose();
   }
 
@@ -60,7 +76,11 @@ class _QueimaiAppState extends State<QueimaiApp> {
       debugShowCheckedModeBanner: false,
       themeMode: ThemeMode.dark,
       darkTheme: QueimaiTheme.dark(),
-      home: InicioScreen(bleManager: _bleManager, historyStore: _historyStore),
+      home: InicioScreen(
+        bleManager: _bleManager,
+        historyStore: _historyStore,
+        perfilStore: _perfilStore,
+      ),
     );
   }
 }

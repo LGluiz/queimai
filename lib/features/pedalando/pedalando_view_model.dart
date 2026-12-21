@@ -1,13 +1,17 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:queimai/core/ble/ble_manager.dart';
 import 'package:queimai/core/ble/ble_models.dart';
 import 'package:queimai/core/calc/calorias.dart';
 import 'package:queimai/core/calc/zonas.dart';
+import 'package:queimai/core/models/amostra.dart';
 import 'package:queimai/core/models/perfil.dart';
 import 'package:queimai/core/models/route_track.dart';
 import 'package:queimai/core/models/treino.dart';
+import 'package:queimai/core/models/workout_plan.dart';
+import 'package:queimai/core/storage/perfil_store.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 
 enum RideSessionState {
@@ -24,14 +28,18 @@ enum RideSessionState {
 class PedalandoViewModel extends ChangeNotifier {
   PedalandoViewModel({
     required this._bleManager,
-    this._perfil = const Perfil(),
+    this._perfilStore,
+    Perfil? perfil,
     this._activeRoute,
+    this._activeWorkout,
     this._gradeDifficultyScale = 1.0,
+    this._loopRoute = true,
     this._enableWakelock = true,
-  }) {
+  }) : _fallbackPerfil = perfil ?? const Perfil() {
     _bikeSub = _bleManager.bikeDataStream.listen(_onBikeData);
     _hrSub = _bleManager.heartRateStream.listen(_onHeartRateData);
     _bleManager.addListener(_onBleStateChanged);
+    _perfilStore?.addListener(notifyListeners);
 
     // Seed with any already-received values when opening the ride screen.
     final latestBike = _bleManager.latestBikeData;
@@ -47,12 +55,20 @@ class PedalandoViewModel extends ChangeNotifier {
   }
 
   final BleManager _bleManager;
-  final Perfil _perfil;
+  final PerfilStore? _perfilStore;
+  final Perfil _fallbackPerfil;
   final RouteTrack? _activeRoute;
+  final WorkoutPlan? _activeWorkout;
   final double _gradeDifficultyScale;
+  final bool _loopRoute;
   final bool _enableWakelock;
 
   double _smoothedGradePercent = 0.0;
+  int _lastLapNumber = 1;
+  int _workoutElapsedSeconds = 0;
+  double _workoutBiasScale = 1.0;
+  int? _lastWorkoutBlockIndex;
+  int? _lastWorkoutSentWatts;
 
   StreamSubscription<IndoorBikeData>? _bikeSub;
   StreamSubscription<HeartRateData>? _hrSub;
@@ -85,18 +101,34 @@ class PedalandoViewModel extends ChangeNotifier {
   int _hrSamplesCount = 0;
   int _maxHeartRateBpm = 0;
 
+  final List<Amostra> _amostras = [];
+
   BleManager get bleManager => _bleManager;
-  Perfil get perfil => _perfil;
+  Perfil get perfil => _perfilStore?.perfil ?? _fallbackPerfil;
   RouteTrack? get activeRoute => _activeRoute;
   bool get hasActiveRoute => _activeRoute != null;
+  WorkoutPlan? get activeWorkout => _activeWorkout;
+  bool get hasActiveWorkout => _activeWorkout != null;
   double get gradeDifficultyScale => _gradeDifficultyScale;
+  bool get loopRoute => _loopRoute;
+  double get workoutBiasScale => _workoutBiasScale;
 
   RoutePosition? get routePosition =>
-      _activeRoute?.positionAt(_distanceKm * 1000.0);
+      _activeRoute?.positionAt(_distanceKm * 1000.0, loop: _loopRoute);
 
   /// Current effective road grade (%) sent to the trainer (after difficulty scale).
-  double get currentRouteGradePercent =>
-      (routePosition?.gradePercent ?? 0.0) * _gradeDifficultyScale;
+  double get currentRouteGradePercent {
+    final pos = routePosition;
+    if (pos == null || pos.finished) return 0.0;
+    return pos.gradePercent * _gradeDifficultyScale;
+  }
+
+  /// Live snapshot of the structured workout execution.
+  WorkoutProgress? get workoutProgress => _activeWorkout?.stateAt(
+        elapsedSeconds: _workoutElapsedSeconds,
+        ftpW: perfil.ftpW,
+        biasScale: _workoutBiasScale,
+      );
 
   RideSessionState get sessionState => _sessionState;
 
@@ -123,18 +155,21 @@ class PedalandoViewModel extends ChangeNotifier {
       _hrSamplesCount == 0 ? null : (_hrSamplesSum / _hrSamplesCount).round();
   int? get maxHeartRateBpm => _maxHeartRateBpm == 0 ? null : _maxHeartRateBpm;
 
+  /// Recorded 1 Hz telemetry samples for `.FIT` export.
+  List<Amostra> get amostras => List.unmodifiable(_amostras);
+
   PowerZone? get currentPowerZone =>
-      ZonasCalc.powerZone(powerW: _currentPowerW, ftpW: _perfil.ftpW);
+      ZonasCalc.powerZone(powerW: _currentPowerW, ftpW: perfil.ftpW);
 
   HeartRateZone? get currentHeartRateZone => _currentHeartRateBpm == null
       ? null
       : ZonasCalc.heartRateZone(
           bpm: _currentHeartRateBpm!,
-          maxHr: _perfil.fcMax,
+          maxHr: perfil.fcMax,
         );
 
   int get ftpPercent =>
-      _perfil.ftpW <= 0 ? 0 : ((_currentPowerW / _perfil.ftpW) * 100).round();
+      perfil.ftpW <= 0 ? 0 : ((_currentPowerW / perfil.ftpW) * 100).round();
 
   bool get isAutoPausedByZeroPower =>
       _sessionState == RideSessionState.riding && _currentPowerW <= 0;
@@ -151,6 +186,35 @@ class PedalandoViewModel extends ChangeNotifier {
       const Duration(seconds: 1),
       (_) => _onSecondTick(),
     );
+    if (_activeWorkout != null) {
+      _syncWorkoutErg(force: true);
+    }
+    notifyListeners();
+  }
+
+  /// Adjusts structured workout ERG intensity bias (e.g. -0.05 or +0.05).
+  void adjustWorkoutBias(double delta) {
+    if (_activeWorkout == null) return;
+    _workoutBiasScale = (_workoutBiasScale + delta).clamp(0.70, 1.30);
+    _syncWorkoutErg(force: true);
+    notifyListeners();
+  }
+
+  /// Skips directly to the beginning of the next structured workout block.
+  void skipWorkoutBlock() {
+    final workout = _activeWorkout;
+    if (workout == null) return;
+    final progress = workoutProgress;
+    if (progress == null || progress.finished) return;
+
+    final nextIndex = progress.blockIndex + 1;
+    if (nextIndex >= workout.blocks.length) {
+      _workoutElapsedSeconds = workout.totalDurationSeconds;
+    } else {
+      _workoutElapsedSeconds = workout.startSecondOfBlock(nextIndex);
+    }
+    HapticFeedback.lightImpact();
+    _syncWorkoutErg(force: true);
     notifyListeners();
   }
 
@@ -180,6 +244,7 @@ class PedalandoViewModel extends ChangeNotifier {
       kcal: _totalKcal,
       kj: _totalKj,
       ergAlvoW: _bleManager.ergEnabled ? _bleManager.ergTargetPowerW : null,
+      atividadeNome: _activeRoute?.name ?? _activeWorkout?.name,
     );
   }
 
@@ -188,11 +253,19 @@ class PedalandoViewModel extends ChangeNotifier {
     _sessionState = RideSessionState.idle;
     _startedAt = null;
     _smoothedGradePercent = 0.0;
+    _lastLapNumber = 1;
+    _workoutElapsedSeconds = 0;
+    _lastWorkoutBlockIndex = null;
+    _lastWorkoutSentWatts = null;
+    _amostras.clear();
     _tickTimer?.cancel();
     _tickTimer = null;
     _setWakelock(false);
     if (_activeRoute != null) {
       unawaited(_bleManager.clearSimulationGrade());
+    }
+    if (_activeWorkout != null && _bleManager.ergEnabled) {
+      unawaited(_bleManager.setErgEnabled(false));
     }
 
     _elapsedSeconds = 0;
@@ -281,7 +354,7 @@ class PedalandoViewModel extends ChangeNotifier {
       _totalKj += kj;
       _totalKcal += CaloriasCalc.kjToKcal(
         kj,
-        efficiency: _perfil.eficiencia,
+        efficiency: perfil.eficiencia,
       );
 
       _powerSamplesSum += _currentPowerW;
@@ -299,10 +372,24 @@ class PedalandoViewModel extends ChangeNotifier {
       if (_lastRawDistanceMeters == null && _currentSpeedKmh > 0) {
         _distanceKm += _currentSpeedKmh / 3600.0;
       }
+
+      // Advance structured workout timeline only while actively pedaling.
+      if (_activeWorkout != null) {
+        final total = _activeWorkout.totalDurationSeconds;
+        if (_workoutElapsedSeconds < total) {
+          _workoutElapsedSeconds += 1;
+        }
+        _syncWorkoutErg();
+      }
     }
 
     // Send smoothly ramped grade (%) to the smart trainer while simulating a route.
     if (_activeRoute != null) {
+      final pos = routePosition;
+      if (pos != null && pos.lapNumber > _lastLapNumber) {
+        _lastLapNumber = pos.lapNumber;
+        HapticFeedback.mediumImpact();
+      }
       final targetGrade = currentRouteGradePercent;
       _smoothedGradePercent += (targetGrade - _smoothedGradePercent) * 0.45;
       if ((targetGrade - _smoothedGradePercent).abs() < 0.15) {
@@ -319,6 +406,25 @@ class PedalandoViewModel extends ChangeNotifier {
         _maxHeartRateBpm = hr;
       }
     }
+
+    // Record 1 Hz sample for local `.FIT` activity export.
+    final routePos = routePosition;
+    _amostras.add(
+      Amostra(
+        timestamp: DateTime.now(),
+        tSeg: _elapsedSeconds,
+        potenciaW: _currentPowerW,
+        cadenciaRpm: _currentCadenceRpm,
+        velocidadeKmh: _currentSpeedKmh,
+        distanciaM: _distanceKm * 1000.0,
+        fcBpm: _currentHeartRateBpm,
+        lat: routePos?.lat,
+        lon: routePos?.lon,
+        altitudeM: (_activeRoute != null && _activeRoute.hasElevationData)
+            ? routePos?.elevationM
+            : null,
+      ),
+    );
 
     notifyListeners();
   }
@@ -348,14 +454,51 @@ class PedalandoViewModel extends ChangeNotifier {
     return '$mm:$ss';
   }
 
+  void _syncWorkoutErg({bool force = false}) {
+    final progress = workoutProgress;
+    if (progress == null) return;
+
+    // Haptic cues on last 3 seconds of a block & on block transitions
+    if (_lastWorkoutBlockIndex != null &&
+        _lastWorkoutBlockIndex != progress.blockIndex) {
+      HapticFeedback.mediumImpact();
+    } else if (!progress.finished &&
+        progress.blockRemainingSeconds > 0 &&
+        progress.blockRemainingSeconds <= 3) {
+      HapticFeedback.selectionClick();
+    }
+    _lastWorkoutBlockIndex = progress.blockIndex;
+
+    final targetW = progress.targetWatts;
+    if (!force &&
+        _lastWorkoutSentWatts == targetW &&
+        _bleManager.ergEnabled) {
+      return;
+    }
+    _lastWorkoutSentWatts = targetW;
+
+    unawaited(_sendWorkoutErg(targetW));
+  }
+
+  Future<void> _sendWorkoutErg(int targetWatts) async {
+    await _bleManager.setErgTargetPower(targetWatts);
+    if (!_bleManager.ergEnabled) {
+      await _bleManager.setErgEnabled(true);
+    }
+  }
+
   @override
   void dispose() {
     _tickTimer?.cancel();
     _bikeSub?.cancel();
     _hrSub?.cancel();
     _bleManager.removeListener(_onBleStateChanged);
+    _perfilStore?.removeListener(notifyListeners);
     if (_activeRoute != null) {
       unawaited(_bleManager.clearSimulationGrade());
+    }
+    if (_activeWorkout != null && _bleManager.ergEnabled) {
+      unawaited(_bleManager.setErgEnabled(false));
     }
     _setWakelock(false);
     super.dispose();

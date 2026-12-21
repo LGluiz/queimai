@@ -2,12 +2,14 @@ import 'package:flutter/material.dart';
 import 'package:queimai/core/ble/ble_manager.dart';
 import 'package:queimai/core/ble/ble_models.dart';
 import 'package:queimai/core/models/treino.dart';
+import 'package:queimai/core/storage/perfil_store.dart';
 import 'package:queimai/core/storage/treino_history_store.dart';
 import 'package:queimai/core/theme/queimai_theme.dart';
 import 'package:queimai/features/atividades/atividades_screen.dart';
 import 'package:queimai/features/conectar/conectar_screen.dart';
 import 'package:queimai/features/historico/historico_screen.dart';
 import 'package:queimai/features/pedalando/pedalando_screen.dart';
+import 'package:queimai/features/perfil/perfil_screen.dart';
 import 'package:queimai/features/resumo/resumo_screen.dart';
 import 'package:queimai/widgets/status_chip.dart';
 
@@ -18,10 +20,12 @@ class InicioScreen extends StatelessWidget {
     super.key,
     required this.bleManager,
     required this.historyStore,
+    required this.perfilStore,
   });
 
   final BleManager bleManager;
   final TreinoHistoryStore historyStore;
+  final PerfilStore perfilStore;
 
   void _openConectar(BuildContext context) {
     Navigator.of(context).push(
@@ -37,6 +41,7 @@ class InicioScreen extends StatelessWidget {
         builder: (_) => PedalandoScreen(
           bleManager: bleManager,
           historyStore: historyStore,
+          perfilStore: perfilStore,
         ),
       ),
     );
@@ -56,7 +61,16 @@ class InicioScreen extends StatelessWidget {
         builder: (_) => AtividadesScreen(
           bleManager: bleManager,
           historyStore: historyStore,
+          perfilStore: perfilStore,
         ),
+      ),
+    );
+  }
+
+  void _openPerfil(BuildContext context) {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => PerfilScreen(perfilStore: perfilStore),
       ),
     );
   }
@@ -119,6 +133,12 @@ class InicioScreen extends StatelessWidget {
                           ),
                         ),
                         IconButton.outlined(
+                          tooltip: 'Perfil e FTP',
+                          onPressed: () => _openPerfil(context),
+                          icon: const Icon(Icons.person_outline_rounded),
+                        ),
+                        const SizedBox(width: 8),
+                        IconButton.outlined(
                           tooltip: 'Histórico',
                           onPressed: () => _openHistorico(context),
                           icon: const Icon(Icons.history_rounded),
@@ -166,7 +186,7 @@ class InicioScreen extends StatelessWidget {
                         Icons.route_rounded,
                         color: QueimaiTheme.primary,
                       ),
-                      label: const Text('Atividades e Simular Rota'),
+                      label: const Text('Atividades (Rotas e Treinos)'),
                     ),
                     const SizedBox(height: 12),
                     Row(

@@ -51,6 +51,13 @@ class _ResumoScreenState extends State<ResumoScreen> {
     );
   }
 
+  String? get _fitFileName {
+    final path = widget.treino.fitFilePath;
+    if (path == null || path.isEmpty) return null;
+    final sep = path.lastIndexOf('/');
+    return sep >= 0 ? path.substring(sep + 1) : path;
+  }
+
   Future<void> _handleDelete(BuildContext context) async {
     final confirmed = await Navigator.of(context).push<bool>(
       MaterialPageRoute<bool>(
@@ -92,18 +99,20 @@ class _ResumoScreenState extends State<ResumoScreen> {
                 padding: const EdgeInsets.fromLTRB(16, 12, 16, 32),
                 children: [
                   if (!widget.fromHistory) ...[
-                    const Row(
+                    Row(
                       children: [
-                        Icon(
+                        const Icon(
                           Icons.check_circle_rounded,
                           color: QueimaiTheme.success,
                           size: 20,
                         ),
-                        SizedBox(width: 8),
+                        const SizedBox(width: 8),
                         Expanded(
                           child: Text(
-                            'Treino salvo automaticamente no seu histórico local.',
-                            style: TextStyle(
+                            _fitFileName != null
+                                ? 'Treino e arquivo $_fitFileName salvos no aparelho.'
+                                : 'Treino salvo automaticamente no seu histórico local.',
+                            style: const TextStyle(
                               color: QueimaiTheme.success,
                               fontSize: 13,
                               fontWeight: FontWeight.w600,
@@ -113,6 +122,30 @@ class _ResumoScreenState extends State<ResumoScreen> {
                       ],
                     ),
                     const SizedBox(height: 14),
+                  ] else if (_fitFileName != null) ...[
+                    Row(
+                      children: [
+                        const Icon(
+                          Icons.insert_drive_file_rounded,
+                          color: QueimaiTheme.primarySoft,
+                          size: 18,
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            'Arquivo salvo: $_fitFileName',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              color: QueimaiTheme.textSecondary,
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
                   ],
                   RepaintBoundary(
                     key: _shareCardKey,
@@ -146,6 +179,27 @@ class _ResumoScreenState extends State<ResumoScreen> {
                             ? 'Preparando card...'
                             : 'Compartilhar para postar',
                       ),
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  OutlinedButton.icon(
+                    onPressed: _viewModel.isSharing
+                        ? null
+                        : _viewModel.saveFitToDevice,
+                    style: OutlinedButton.styleFrom(
+                      minimumSize: const Size(double.infinity, 50),
+                      side: BorderSide(
+                        color: QueimaiTheme.primary.withValues(alpha: 0.65),
+                      ),
+                    ),
+                    icon: const Icon(
+                      Icons.download_rounded,
+                      color: QueimaiTheme.primary,
+                    ),
+                    label: Text(
+                      _viewModel.isDesktop
+                          ? 'Salvar .FIT em Downloads'
+                          : 'Salvar .FIT no dispositivo',
                     ),
                   ),
                   const SizedBox(height: 10),

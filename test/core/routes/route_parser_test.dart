@@ -6,6 +6,7 @@ import 'package:queimai/core/ant/ant_protocol.dart';
 import 'package:queimai/core/ble/ble_manager.dart';
 import 'package:queimai/core/ble/ftms_control.dart';
 import 'package:queimai/core/routes/route_parser.dart';
+import 'package:queimai/core/routes/sample_routes.dart';
 import 'package:queimai/core/storage/treino_history_store.dart';
 import 'package:queimai/main.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -44,6 +45,25 @@ void main() {
       final end = track.positionAt(track.totalDistanceM + 50);
       expect(end.progress, 1.0);
       expect(end.finished, isTrue);
+      expect(end.lapNumber, 1);
+
+      // Loop mode wraps back to lap 2 seamlessly
+      final lap2 = track.positionAt(track.totalDistanceM + 50, loop: true);
+      expect(lap2.lapNumber, 2);
+      expect(lap2.finished, isFalse);
+      expect(lap2.distanceM, closeTo(50.0, 0.01));
+    });
+
+    test('SampleRoutes includes Serra 6 km, Pista Oval 2 km, and Serra Longa 25 km',
+        () {
+      final routes = SampleRoutes.all();
+      expect(routes, hasLength(3));
+      expect(routes[0].totalDistanceKm, closeTo(6.0, 0.1));
+      expect(routes[1].name, contains('Oval'));
+      expect(routes[1].totalDistanceKm, closeTo(2.0, 0.1));
+      expect(routes[1].maxGradePercent, 0);
+      expect(routes[2].totalDistanceKm, closeTo(25.0, 0.1));
+      expect(routes[2].elevationGainM, greaterThan(300));
     });
 
     test('parses sample Copasa_Placa_Copasa.gpx and .fit when present', () {
@@ -123,10 +143,10 @@ void main() {
     await tester.pumpAndSettle();
 
     // Open Atividades screen
-    await tester.tap(find.text('Atividades e Simular Rota'));
+    await tester.tap(find.text('Atividades (Rotas e Treinos)'));
     await tester.pumpAndSettle();
 
-    expect(find.text('Atividades e Rotas'), findsOneWidget);
+    expect(find.text('Atividades'), findsOneWidget);
     expect(find.text('Importar rota .GPX ou .FIT'), findsOneWidget);
 
     // Launch demo route with simulator
