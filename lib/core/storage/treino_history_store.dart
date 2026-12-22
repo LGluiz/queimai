@@ -21,6 +21,19 @@ class TreinoHistoryStore extends ChangeNotifier {
   int get totalActiveSeconds =>
       _treinos.fold(0, (sum, t) => sum + t.duracaoAtivaSeg);
 
+  Iterable<Treino> get _recentWeekTreinos {
+    final cutoff = DateTime.now().subtract(const Duration(days: 7));
+    return _treinos.where((t) => t.fim.isAfter(cutoff));
+  }
+
+  int get weeklyActiveSeconds =>
+      _recentWeekTreinos.fold(0, (sum, t) => sum + t.duracaoAtivaSeg);
+  double get weeklyKcal =>
+      _recentWeekTreinos.fold(0.0, (sum, t) => sum + t.kcal);
+  double get weeklyDistanceKm =>
+      _recentWeekTreinos.fold(0.0, (sum, t) => sum + t.distanciaKm);
+  int get weeklyRideCount => _recentWeekTreinos.length;
+
   Future<void> load() async {
     final prefs = await SharedPreferences.getInstance();
     final raw = prefs.getString(_storageKey);

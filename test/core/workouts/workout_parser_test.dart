@@ -155,14 +155,15 @@ MINUTES WATTS
 
     expect(find.text('Tiros Z4 (8× 30s / 1m30s)'), findsOneWidget);
 
-    // Expand workout accordion and start in simulator
+    // Expand workout accordion and start ERG workout
     await tester.tap(find.text('Tiros Z4 (8× 30s / 1m30s)'));
     await tester.pumpAndSettle();
 
-    final testSimBtn = find.text('Simulador');
-    await tester.ensureVisible(testSimBtn);
+    expect(find.text('Simulador'), findsNothing);
+    final startWorkoutBtn = find.text('Iniciar treino');
+    await tester.ensureVisible(startWorkoutBtn);
     await tester.pumpAndSettle();
-    await tester.tap(testSimBtn);
+    await tester.tap(startWorkoutBtn);
     await tester.pumpAndSettle();
 
     // Page 1: Structured ERG workout view

@@ -198,13 +198,17 @@ void main() {
 
       await tester.tap(find.text('Treino ERG'));
       await tester.pumpAndSettle();
-      expect(find.text('TREINO COMBINADO NO MAPA'), findsOneWidget);
       expect(find.text('Rota + Treino'), findsOneWidget);
 
-      final simBtn = find.text('Simulador');
-      await tester.ensureVisible(simBtn);
+      final startBtn = find.text('Rota + Treino');
+      await tester.ensureVisible(startBtn);
       await tester.pumpAndSettle();
-      await tester.tap(simBtn);
+      await tester.tap(startBtn);
+      await tester.pumpAndSettle();
+
+      // On-demand workout picker dialog appears with visual previews!
+      expect(find.text('Escolher treino ERG'), findsOneWidget);
+      await tester.tap(find.text('Tiros Z4 (8× 30s / 1m30s)'));
       await tester.pumpAndSettle();
 
       // Portrait combined mode shows 3-tab switcher: Mapa | Treino | Dados + mini ERG strip

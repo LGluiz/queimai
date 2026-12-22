@@ -24,8 +24,22 @@ void main() {
     expect(find.text('Queimai'), findsOneWidget);
     expect(find.text('Pedalar agora'), findsOneWidget);
     expect(find.text('Conectar sensores'), findsOneWidget);
+    expect(find.text('Modo simulador'), findsNothing);
 
-    await tester.tap(find.text('Modo simulador'));
+    // Enable debug-only simulator tucked inside ConectarScreen, then ride
+    await tester.tap(find.text('Conectar sensores'));
+    await tester.pumpAndSettle();
+
+    final activateSim = find.text('Ativar');
+    await tester.scrollUntilVisible(activateSim, 200);
+    await tester.pumpAndSettle();
+    await tester.tap(activateSim);
+    await tester.pumpAndSettle();
+
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Pedalar agora'));
     await tester.pumpAndSettle();
 
     expect(find.text('Pedalando'), findsOneWidget);
@@ -109,10 +123,17 @@ void main() {
     await tester.tap(homeButton);
     await tester.pumpAndSettle();
 
-    expect(find.text('Ver todos (1)'), findsOneWidget);
+    final verTodosFinder = find.text('Ver todos (1)');
+    await tester.scrollUntilVisible(
+      verTodosFinder,
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pumpAndSettle();
+    expect(verTodosFinder, findsOneWidget);
 
-    // Open full history screen
-    await tester.tap(find.byTooltip('Histórico'));
+    // Open full history screen via Ver todos
+    await tester.tap(verTodosFinder);
     await tester.pumpAndSettle();
 
     expect(find.text('Histórico de treinos'), findsOneWidget);

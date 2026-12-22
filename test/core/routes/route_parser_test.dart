@@ -149,14 +149,15 @@ void main() {
     expect(find.text('Atividades'), findsOneWidget);
     expect(find.text('Importar .GPX / .FIT'), findsOneWidget);
 
-    // Expand demo route accordion and launch with simulator
+    // Expand demo route accordion and launch route
     await tester.tap(find.text('Circuito Serra (6 km)'));
     await tester.pumpAndSettle();
 
-    final testSimBtn = find.text('Simulador');
-    await tester.ensureVisible(testSimBtn);
+    expect(find.text('Simulador'), findsNothing);
+    final simRouteBtn = find.text('Simular rota');
+    await tester.ensureVisible(simRouteBtn);
     await tester.pumpAndSettle();
-    await tester.tap(testSimBtn);
+    await tester.tap(simRouteBtn);
     await tester.pumpAndSettle();
 
     // Page 1: Route map with compact metrics & progress

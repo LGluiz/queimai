@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:queimai/core/ble/ble_manager.dart';
+import 'package:queimai/core/config/app_config.dart';
 import 'package:queimai/core/models/route_track.dart';
 import 'package:queimai/core/models/treino.dart';
 import 'package:queimai/core/models/workout_plan.dart';
@@ -7,6 +8,7 @@ import 'package:queimai/core/storage/perfil_store.dart';
 import 'package:queimai/core/storage/treino_history_store.dart';
 import 'package:queimai/core/theme/queimai_theme.dart';
 import 'package:queimai/features/atividades/atividades_view_model.dart';
+import 'package:queimai/features/criar_treino/criar_treino_screen.dart';
 import 'package:queimai/features/pedalando/pedalando_screen.dart';
 import 'package:queimai/features/pedalando/pedalando_view_model.dart';
 import 'package:queimai/features/perfil/perfil_screen.dart';
@@ -27,12 +29,16 @@ class AtividadesScreen extends StatefulWidget {
     required this.historyStore,
     required this.perfilStore,
     this.initialTab = AtividadesTab.rotas,
+    this.initialRouteId,
+    this.initialWorkoutId,
   });
 
   final BleManager bleManager;
   final TreinoHistoryStore historyStore;
   final PerfilStore perfilStore;
   final AtividadesTab initialTab;
+  final String? initialRouteId;
+  final String? initialWorkoutId;
 
   @override
   State<AtividadesScreen> createState() => _AtividadesScreenState();
@@ -44,7 +50,11 @@ class _AtividadesScreenState extends State<AtividadesScreen> {
   @override
   void initState() {
     super.initState();
-    _viewModel = AtividadesViewModel(initialTab: widget.initialTab);
+    _viewModel = AtividadesViewModel(
+      initialTab: widget.initialTab,
+      initialRouteId: widget.initialRouteId,
+      initialWorkoutId: widget.initialWorkoutId,
+    );
   }
 
   @override
@@ -53,32 +63,47 @@ class _AtividadesScreenState extends State<AtividadesScreen> {
     super.dispose();
   }
 
-  void _startRouteSession(
+  Future<void> _startRouteSession(
     BuildContext context, {
     required RouteTrack route,
     bool withSimulator = false,
-  }) {
+  }) async {
+    final option = _viewModel.routeResistanceOption;
+    WorkoutPlan? chosenWorkout;
+
+    if (option == RouteResistanceOption.ergWorkout) {
+      chosenWorkout = await showDialog<WorkoutPlan>(
+        context: context,
+        builder: (_) => _SelectWorkoutDialog(
+          workouts: _viewModel.workouts,
+          ftpW: widget.perfilStore.perfil.ftpW,
+          efficiency: widget.perfilStore.perfil.eficiencia,
+          initialSelectedId: _viewModel.pairedWorkout.id,
+        ),
+      );
+      if (chosenWorkout == null || !context.mounted) return;
+      _viewModel.setPairedWorkout(chosenWorkout);
+    }
+
     if (withSimulator && !widget.bleManager.isTrainerConnected) {
       widget.bleManager.startSimulator();
     }
 
-    final option = _viewModel.routeResistanceOption;
     final initialMode = switch (option) {
       RouteResistanceOption.elevation => RideControlMode.routeSimulation,
       RouteResistanceOption.ergManual => RideControlMode.ergManual,
       RouteResistanceOption.ergWorkout => RideControlMode.ergWorkout,
     };
 
-    Navigator.of(context).push(
+    if (!context.mounted) return;
+    await Navigator.of(context).push(
       MaterialPageRoute<void>(
         builder: (_) => PedalandoScreen(
           bleManager: widget.bleManager,
           historyStore: widget.historyStore,
           perfilStore: widget.perfilStore,
           activeRoute: route,
-          activeWorkout: option == RouteResistanceOption.ergWorkout
-              ? _viewModel.pairedWorkout
-              : null,
+          activeWorkout: chosenWorkout,
           gradeDifficultyScale: _viewModel.difficultyScale,
           loopRoute: _viewModel.loopRoute,
           initialControlMode: initialMode,
@@ -90,22 +115,37 @@ class _AtividadesScreenState extends State<AtividadesScreen> {
     );
   }
 
-  void _startWorkoutSession(
+  Future<void> _startWorkoutSession(
     BuildContext context, {
     required WorkoutPlan workout,
     bool withSimulator = false,
-  }) {
+  }) async {
+    RouteTrack? chosenRoute;
+
+    if (_viewModel.pairMapWithWorkout) {
+      chosenRoute = await showDialog<RouteTrack>(
+        context: context,
+        builder: (_) => _SelectRouteDialog(
+          routes: _viewModel.routes,
+          initialSelectedId: _viewModel.pairedRouteForWorkout?.id,
+        ),
+      );
+      if (chosenRoute == null || !context.mounted) return;
+      _viewModel.setPairedRouteForWorkout(chosenRoute);
+    }
+
     if (withSimulator && !widget.bleManager.isTrainerConnected) {
       widget.bleManager.startSimulator();
     }
 
-    Navigator.of(context).push(
+    if (!context.mounted) return;
+    await Navigator.of(context).push(
       MaterialPageRoute<void>(
         builder: (_) => PedalandoScreen(
           bleManager: widget.bleManager,
           historyStore: widget.historyStore,
           perfilStore: widget.perfilStore,
-          activeRoute: _viewModel.pairedRouteForWorkout,
+          activeRoute: chosenRoute,
           activeWorkout: workout,
           gradeDifficultyScale: _viewModel.difficultyScale,
           loopRoute: _viewModel.loopRoute,
@@ -121,6 +161,23 @@ class _AtividadesScreenState extends State<AtividadesScreen> {
         builder: (_) => PerfilScreen(perfilStore: widget.perfilStore),
       ),
     );
+  }
+
+  Future<void> _openWorkoutBuilder(
+    BuildContext context, {
+    WorkoutPlan? editingWorkout,
+  }) async {
+    final result = await Navigator.of(context).push<WorkoutPlan>(
+      MaterialPageRoute<WorkoutPlan>(
+        builder: (_) => CriarTreinoScreen(
+          perfilStore: widget.perfilStore,
+          initialWorkout: editingWorkout,
+        ),
+      ),
+    );
+    if (result != null) {
+      await _viewModel.saveCustomWorkout(result);
+    }
   }
 
   String _routePrimaryLabel() {
@@ -202,7 +259,9 @@ class _AtividadesScreenState extends State<AtividadesScreen> {
   Widget _buildPortraitAccordionLayout(BuildContext context) {
     final isRotas = _viewModel.activeTab == AtividadesTab.rotas;
     final perfil = widget.perfilStore.perfil;
-    final showSimulatorBtn = !widget.bleManager.isTrainerConnected;
+    final showSimulatorBtn =
+        AppConfig.showSimulatorShortcuts &&
+        !widget.bleManager.isTrainerConnected;
 
     return Center(
       child: ConstrainedBox(
@@ -217,6 +276,29 @@ class _AtividadesScreenState extends State<AtividadesScreen> {
             const SizedBox(height: 10),
             Row(
               children: [
+                if (!isRotas) ...[
+                  Expanded(
+                    child: FilledButton.icon(
+                      onPressed: () => _openWorkoutBuilder(context),
+                      style: FilledButton.styleFrom(
+                        minimumSize: const Size(0, 44),
+                        padding: const EdgeInsets.symmetric(horizontal: 10),
+                      ),
+                      icon: const Icon(Icons.add_rounded, size: 19),
+                      label: const FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Text(
+                          'Criar treino',
+                          style: TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                ],
                 Expanded(
                   child: _ImportActionButton(
                     isRotas: isRotas,
@@ -318,11 +400,20 @@ class _AtividadesScreenState extends State<AtividadesScreen> {
                     ftpW: perfil.ftpW,
                     estimatedKcal: estKcal,
                     expanded: expanded,
-                    routes: _viewModel.routes,
-                    pairedRoute: _viewModel.pairedRouteForWorkout,
+                    pairMapWithWorkout: _viewModel.pairMapWithWorkout,
                     showSimulatorButton: showSimulatorBtn,
                     onToggle: () => _viewModel.toggleWorkoutAccordion(workout),
-                    onPairedRouteChanged: _viewModel.setPairedRouteForWorkout,
+                    onPairMapChanged: _viewModel.setPairMapWithWorkout,
+                    onEditWorkout: workout.isCustom
+                        ? () => _openWorkoutBuilder(
+                            context,
+                            editingWorkout: workout,
+                          )
+                        : null,
+                    onExportZwo: () => _viewModel.exportWorkoutToZwo(workout),
+                    onDeleteWorkout: workout.isCustom
+                        ? () => _viewModel.deleteCustomWorkout(workout.id)
+                        : null,
                     onStartWorkout: () => _startWorkoutSession(
                       context,
                       workout: workout,
@@ -344,7 +435,9 @@ class _AtividadesScreenState extends State<AtividadesScreen> {
   Widget _buildSplitLayout(BuildContext context, BoxConstraints constraints) {
     final isRotas = _viewModel.activeTab == AtividadesTab.rotas;
     final perfil = widget.perfilStore.perfil;
-    final showSimulatorBtn = !widget.bleManager.isTrainerConnected;
+    final showSimulatorBtn =
+        AppConfig.showSimulatorShortcuts &&
+        !widget.bleManager.isTrainerConnected;
     final isCompactHeight = constraints.maxHeight < 520;
     final mapHeight = isCompactHeight
         ? 144.0
@@ -376,11 +469,27 @@ class _AtividadesScreenState extends State<AtividadesScreen> {
                   ),
                   const Spacer(),
                   if (!isRotas) ...[
+                    FilledButton.icon(
+                      onPressed: () => _openWorkoutBuilder(context),
+                      style: FilledButton.styleFrom(
+                        minimumSize: const Size(0, 44),
+                        padding: const EdgeInsets.symmetric(horizontal: 14),
+                      ),
+                      icon: const Icon(Icons.add_rounded, size: 19),
+                      label: const Text(
+                        'Criar treino',
+                        style: TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
                     _FtpQuickPill(
                       ftpW: perfil.ftpW,
                       onTap: () => _openPerfil(context),
                     ),
-                    const SizedBox(width: 10),
+                    const SizedBox(width: 8),
                   ],
                   _ImportActionButton(
                     isRotas: isRotas,
@@ -503,11 +612,29 @@ class _AtividadesScreenState extends State<AtividadesScreen> {
                                       efficiency: perfil.eficiencia,
                                     ),
                                 chartHeight: chartHeight,
-                                routes: _viewModel.routes,
-                                pairedRoute: _viewModel.pairedRouteForWorkout,
+                                pairMapWithWorkout:
+                                    _viewModel.pairMapWithWorkout,
                                 showSimulatorButton: showSimulatorBtn,
-                                onPairedRouteChanged:
-                                    _viewModel.setPairedRouteForWorkout,
+                                onPairMapChanged:
+                                    _viewModel.setPairMapWithWorkout,
+                                onEditWorkout:
+                                    _viewModel.selectedWorkout.isCustom
+                                    ? () => _openWorkoutBuilder(
+                                        context,
+                                        editingWorkout:
+                                            _viewModel.selectedWorkout,
+                                      )
+                                    : null,
+                                onExportZwo: () => _viewModel
+                                    .exportWorkoutToZwo(
+                                      _viewModel.selectedWorkout,
+                                    ),
+                                onDeleteWorkout:
+                                    _viewModel.selectedWorkout.isCustom
+                                    ? () => _viewModel.deleteCustomWorkout(
+                                        _viewModel.selectedWorkout.id,
+                                      )
+                                    : null,
                                 onStartWorkout: () => _startWorkoutSession(
                                   context,
                                   workout: _viewModel.selectedWorkout,
@@ -920,11 +1047,13 @@ class _WorkoutAccordionCard extends StatelessWidget {
     required this.ftpW,
     required this.estimatedKcal,
     required this.expanded,
-    required this.routes,
-    required this.pairedRoute,
+    required this.pairMapWithWorkout,
     required this.showSimulatorButton,
     required this.onToggle,
-    required this.onPairedRouteChanged,
+    required this.onPairMapChanged,
+    required this.onExportZwo,
+    this.onEditWorkout,
+    this.onDeleteWorkout,
     required this.onStartWorkout,
     required this.onStartSimulator,
   });
@@ -933,11 +1062,13 @@ class _WorkoutAccordionCard extends StatelessWidget {
   final int ftpW;
   final double estimatedKcal;
   final bool expanded;
-  final List<RouteTrack> routes;
-  final RouteTrack? pairedRoute;
+  final bool pairMapWithWorkout;
   final bool showSimulatorButton;
   final VoidCallback onToggle;
-  final ValueChanged<RouteTrack?> onPairedRouteChanged;
+  final ValueChanged<bool> onPairMapChanged;
+  final VoidCallback onExportZwo;
+  final VoidCallback? onEditWorkout;
+  final VoidCallback? onDeleteWorkout;
   final VoidCallback onStartWorkout;
   final VoidCallback onStartSimulator;
 
@@ -1050,17 +1181,23 @@ class _WorkoutAccordionCard extends StatelessWidget {
                           workout: workout,
                           estimatedKcal: estimatedKcal,
                         ),
+                        const SizedBox(height: 8),
+                        _WorkoutManageActionsRow(
+                          isCustom: workout.isCustom,
+                          onEdit: onEditWorkout,
+                          onExportZwo: onExportZwo,
+                          onDelete: onDeleteWorkout,
+                        ),
                         const SizedBox(height: 10),
-                        _WorkoutMapSelector(
-                          routes: routes,
-                          selectedRoute: pairedRoute,
-                          onSelect: onPairedRouteChanged,
+                        _PairMapToggleBox(
+                          enabled: pairMapWithWorkout,
+                          onChanged: onPairMapChanged,
                         ),
                         const SizedBox(height: 12),
                         _DualActionButtons(
-                          primaryLabel: pairedRoute == null
-                              ? 'Iniciar treino'
-                              : 'Treino + Mapa',
+                          primaryLabel: pairMapWithWorkout
+                              ? 'Treino + Mapa'
+                              : 'Iniciar treino',
                           primaryIcon: Icons.fitness_center_rounded,
                           simulatorLabel: 'Simulador',
                           showSimulatorButton: showSimulatorButton,
@@ -1365,10 +1502,12 @@ class _WorkoutDetailPanel extends StatelessWidget {
     required this.ftpW,
     required this.estimatedKcal,
     required this.chartHeight,
-    required this.routes,
-    required this.pairedRoute,
+    required this.pairMapWithWorkout,
     required this.showSimulatorButton,
-    required this.onPairedRouteChanged,
+    required this.onPairMapChanged,
+    required this.onExportZwo,
+    this.onEditWorkout,
+    this.onDeleteWorkout,
     required this.onStartWorkout,
     required this.onStartSimulator,
   });
@@ -1377,10 +1516,12 @@ class _WorkoutDetailPanel extends StatelessWidget {
   final int ftpW;
   final double estimatedKcal;
   final double chartHeight;
-  final List<RouteTrack> routes;
-  final RouteTrack? pairedRoute;
+  final bool pairMapWithWorkout;
   final bool showSimulatorButton;
-  final ValueChanged<RouteTrack?> onPairedRouteChanged;
+  final ValueChanged<bool> onPairMapChanged;
+  final VoidCallback onExportZwo;
+  final VoidCallback? onEditWorkout;
+  final VoidCallback? onDeleteWorkout;
   final VoidCallback onStartWorkout;
   final VoidCallback onStartSimulator;
 
@@ -1445,17 +1586,23 @@ class _WorkoutDetailPanel extends StatelessWidget {
               workout: workout,
               estimatedKcal: estimatedKcal,
             ),
+            const SizedBox(height: 8),
+            _WorkoutManageActionsRow(
+              isCustom: workout.isCustom,
+              onEdit: onEditWorkout,
+              onExportZwo: onExportZwo,
+              onDelete: onDeleteWorkout,
+            ),
             const SizedBox(height: 12),
-            _WorkoutMapSelector(
-              routes: routes,
-              selectedRoute: pairedRoute,
-              onSelect: onPairedRouteChanged,
+            _PairMapToggleBox(
+              enabled: pairMapWithWorkout,
+              onChanged: onPairMapChanged,
             ),
             const SizedBox(height: 14),
             _DualActionButtons(
-              primaryLabel: pairedRoute == null
-                  ? 'Iniciar treino (ERG)'
-                  : 'Iniciar treino + mapa',
+              primaryLabel: pairMapWithWorkout
+                  ? 'Iniciar treino + mapa'
+                  : 'Iniciar treino (ERG)',
               primaryIcon: Icons.fitness_center_rounded,
               simulatorLabel: 'Testar no simulador',
               showSimulatorButton: showSimulatorButton,
@@ -1840,26 +1987,35 @@ class _CompactRouteSettings extends StatelessWidget {
               ],
             )
           else
-            Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Text(
-                  'TREINO COMBINADO NO MAPA',
-                  style: TextStyle(
-                    color: QueimaiTheme.textSecondary,
-                    fontSize: 10.5,
-                    fontWeight: FontWeight.w700,
-                    letterSpacing: 0.9,
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+              decoration: BoxDecoration(
+                color: QueimaiTheme.surface,
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(
+                  color: QueimaiTheme.primary.withValues(alpha: 0.35),
+                ),
+              ),
+              child: const Row(
+                children: [
+                  Icon(
+                    Icons.bar_chart_rounded,
+                    size: 16,
+                    color: QueimaiTheme.primarySoft,
                   ),
-                ),
-                const SizedBox(height: 8),
-                _WorkoutPreviewPickerGrid(
-                  workouts: workouts,
-                  selectedWorkout: pairedWorkout,
-                  ftpW: ftpW,
-                  onSelect: onPairedWorkoutChanged,
-                ),
-              ],
+                  SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'Ao iniciar, você escolherá qual treino ERG rodar neste mapa.',
+                      style: TextStyle(
+                        color: QueimaiTheme.textSecondary,
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
             ),
           const Divider(height: 16),
           Row(
@@ -1918,60 +2074,245 @@ class _CompactRouteSettings extends StatelessWidget {
   }
 }
 
-/// Visual picker for ERG workouts inside a Route preview:
-/// - Compact / portrait width: 1 card per row (title + stats on top, workout
-///   bar chart preview below).
-/// - Wide / horizontal / tablet width: responsive 2-column grid side-by-side.
-class _WorkoutPreviewPickerGrid extends StatelessWidget {
-  const _WorkoutPreviewPickerGrid({
-    required this.workouts,
-    required this.selectedWorkout,
-    required this.ftpW,
-    required this.onSelect,
+/// Lightweight toggle inside Workout preview cards: when enabled, starting
+/// the workout opens [_SelectRouteDialog] on demand (so 100+ routes are never
+/// rendered inside every accordion card).
+class _PairMapToggleBox extends StatelessWidget {
+  const _PairMapToggleBox({
+    required this.enabled,
+    required this.onChanged,
   });
 
-  final List<WorkoutPlan> workouts;
-  final WorkoutPlan selectedWorkout;
-  final int ftpW;
-  final ValueChanged<WorkoutPlan> onSelect;
+  final bool enabled;
+  final ValueChanged<bool> onChanged;
 
   @override
   Widget build(BuildContext context) {
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final columns = constraints.maxWidth >= 430 ? 2 : 1;
-        final rows = <Widget>[];
-
-        for (var i = 0; i < workouts.length; i += columns) {
-          final rowChildren = <Widget>[];
-          for (var col = 0; col < columns; col++) {
-            final idx = i + col;
-            if (col > 0) rowChildren.add(const SizedBox(width: 8));
-            if (idx < workouts.length) {
-              final w = workouts[idx];
-              rowChildren.add(
-                Expanded(
-                  child: _WorkoutPreviewCard(
-                    workout: w,
-                    ftpW: ftpW,
-                    selected: w.id == selectedWorkout.id,
-                    onTap: () => onSelect(w),
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+      decoration: BoxDecoration(
+        color: QueimaiTheme.background,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(
+          color: enabled
+              ? QueimaiTheme.primary.withValues(alpha: 0.45)
+              : QueimaiTheme.border,
+        ),
+      ),
+      child: Row(
+        children: [
+          Icon(
+            Icons.route_rounded,
+            size: 18,
+            color: enabled
+                ? QueimaiTheme.primarySoft
+                : QueimaiTheme.textSecondary,
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'Pedalar em um mapa',
+                  style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
+                ),
+                Text(
+                  enabled
+                      ? 'Você escolherá a pista ao iniciar o treino.'
+                      : 'Opcional · acompanhar o treino em uma rota virtual.',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    color: QueimaiTheme.textSecondary,
+                    fontSize: 11,
                   ),
                 ),
-              );
-            } else {
-              rowChildren.add(const Expanded(child: SizedBox.shrink()));
-            }
-          }
-          if (rows.isNotEmpty) rows.add(const SizedBox(height: 8));
-          rows.add(Row(children: rowChildren));
-        }
+              ],
+            ),
+          ),
+          Switch.adaptive(
+            value: enabled,
+            activeTrackColor: QueimaiTheme.primary,
+            materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            onChanged: onChanged,
+          ),
+        ],
+      ),
+    );
+  }
+}
 
-        return Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: rows,
-        );
-      },
+/// On-demand lazy dialog to pick a Workout (with visual bar chart preview)
+/// right before starting a combined Route + ERG Workout session.
+class _SelectWorkoutDialog extends StatelessWidget {
+  const _SelectWorkoutDialog({
+    required this.workouts,
+    required this.ftpW,
+    required this.efficiency,
+    this.initialSelectedId,
+  });
+
+  final List<WorkoutPlan> workouts;
+  final int ftpW;
+  final double efficiency;
+  final String? initialSelectedId;
+
+  @override
+  Widget build(BuildContext context) {
+    return Dialog(
+      backgroundColor: QueimaiTheme.surface,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(20),
+        side: const BorderSide(color: QueimaiTheme.border),
+      ),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 480, maxHeight: 560),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 14, 16, 12),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                children: [
+                  const Icon(
+                    Icons.bar_chart_rounded,
+                    color: QueimaiTheme.primarySoft,
+                    size: 20,
+                  ),
+                  const SizedBox(width: 8),
+                  const Expanded(
+                    child: Text(
+                      'Escolher treino ERG',
+                      style: TextStyle(
+                        fontSize: 16.5,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                  ),
+                  IconButton(
+                    visualDensity: VisualDensity.compact,
+                    onPressed: () => Navigator.of(context).pop(),
+                    icon: const Icon(Icons.close_rounded, size: 20),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 2),
+              const Text(
+                'Toque no treino para iniciar no mapa escolhido:',
+                style: TextStyle(
+                  color: QueimaiTheme.textSecondary,
+                  fontSize: 12,
+                ),
+              ),
+              const SizedBox(height: 10),
+              Expanded(
+                child: ListView.separated(
+                  itemCount: workouts.length,
+                  separatorBuilder: (_, _) => const SizedBox(height: 8),
+                  itemBuilder: (context, index) {
+                    final w = workouts[index];
+                    final estKcal = w.estimatedKcal(
+                      ftpW: ftpW,
+                      efficiency: efficiency,
+                    );
+                    final isPrev = w.id == initialSelectedId;
+                    return _WorkoutPreviewCard(
+                      workout: w,
+                      ftpW: ftpW,
+                      estimatedKcal: estKcal,
+                      selected: isPrev,
+                      onTap: () => Navigator.of(context).pop(w),
+                    );
+                  },
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// On-demand lazy dialog to pick a Route map (with visual map silhouette preview)
+/// right before starting a combined ERG Workout + Map session.
+class _SelectRouteDialog extends StatelessWidget {
+  const _SelectRouteDialog({
+    required this.routes,
+    this.initialSelectedId,
+  });
+
+  final List<RouteTrack> routes;
+  final String? initialSelectedId;
+
+  @override
+  Widget build(BuildContext context) {
+    return Dialog(
+      backgroundColor: QueimaiTheme.surface,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(20),
+        side: const BorderSide(color: QueimaiTheme.border),
+      ),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 480, maxHeight: 560),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 14, 16, 12),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                children: [
+                  const Icon(
+                    Icons.route_rounded,
+                    color: QueimaiTheme.primarySoft,
+                    size: 20,
+                  ),
+                  const SizedBox(width: 8),
+                  const Expanded(
+                    child: Text(
+                      'Escolher mapa da pista',
+                      style: TextStyle(
+                        fontSize: 16.5,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                  ),
+                  IconButton(
+                    visualDensity: VisualDensity.compact,
+                    onPressed: () => Navigator.of(context).pop(),
+                    icon: const Icon(Icons.close_rounded, size: 20),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 2),
+              const Text(
+                'Toque no mapa onde deseja pedalar este treino:',
+                style: TextStyle(
+                  color: QueimaiTheme.textSecondary,
+                  fontSize: 12,
+                ),
+              ),
+              const SizedBox(height: 10),
+              Expanded(
+                child: ListView.separated(
+                  itemCount: routes.length,
+                  separatorBuilder: (_, _) => const SizedBox(height: 8),
+                  itemBuilder: (context, index) {
+                    final r = routes[index];
+                    final isPrev = r.id == initialSelectedId;
+                    return _RouteMiniPreviewCard(
+                      route: r,
+                      selected: isPrev,
+                      onTap: () => Navigator.of(context).pop(r),
+                    );
+                  },
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 }
@@ -1980,12 +2321,14 @@ class _WorkoutPreviewCard extends StatelessWidget {
   const _WorkoutPreviewCard({
     required this.workout,
     required this.ftpW,
+    required this.estimatedKcal,
     required this.selected,
     required this.onTap,
   });
 
   final WorkoutPlan workout;
   final int ftpW;
+  final double estimatedKcal;
   final bool selected;
   final VoidCallback onTap;
 
@@ -1994,15 +2337,15 @@ class _WorkoutPreviewCard extends StatelessWidget {
     return Material(
       color: selected
           ? QueimaiTheme.primary.withValues(alpha: 0.14)
-          : QueimaiTheme.surface,
-      borderRadius: BorderRadius.circular(12),
+          : QueimaiTheme.background,
+      borderRadius: BorderRadius.circular(14),
       child: InkWell(
         onTap: onTap,
-        borderRadius: BorderRadius.circular(12),
+        borderRadius: BorderRadius.circular(14),
         child: Container(
-          padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
+          padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
           decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(12),
+            borderRadius: BorderRadius.circular(14),
             border: Border.all(
               color: selected ? QueimaiTheme.primary : QueimaiTheme.border,
               width: selected ? 1.6 : 1.0,
@@ -2019,42 +2362,39 @@ class _WorkoutPreviewCard extends StatelessWidget {
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: const TextStyle(
-                        fontSize: 12.5,
+                        fontSize: 13.5,
                         fontWeight: FontWeight.w800,
                       ),
                     ),
                   ),
-                  const SizedBox(width: 6),
-                  Icon(
-                    selected
-                        ? Icons.check_circle_rounded
-                        : Icons.radio_button_unchecked_rounded,
-                    size: 16,
-                    color: selected
-                        ? QueimaiTheme.primary
-                        : QueimaiTheme.textSecondary,
+                  const SizedBox(width: 8),
+                  StatusChip(
+                    label: workout.isCustom ? 'MEU' : workout.sourceFormat,
+                    color: workout.isCustom
+                        ? QueimaiTheme.success
+                        : QueimaiTheme.primary,
                   ),
                 ],
               ),
               const SizedBox(height: 2),
               Text(
-                '${Treino.formatDuration(workout.totalDurationSeconds)} · ${workout.blocks.length} blocos',
+                '${Treino.formatDuration(workout.totalDurationSeconds)} · ${workout.blocks.length} blocos · ~${estimatedKcal.round()} kcal',
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: const TextStyle(
                   color: QueimaiTheme.textSecondary,
-                  fontSize: 11,
+                  fontSize: 11.5,
                   fontFeatures: QueimaiTheme.tabularFigures,
                 ),
               ),
-              const SizedBox(height: 6),
+              const SizedBox(height: 8),
               Container(
-                height: 44,
+                height: 52,
                 width: double.infinity,
-                padding: const EdgeInsets.fromLTRB(5, 6, 5, 3),
+                padding: const EdgeInsets.fromLTRB(6, 6, 6, 3),
                 decoration: BoxDecoration(
-                  color: QueimaiTheme.background,
-                  borderRadius: BorderRadius.circular(8),
+                  color: QueimaiTheme.surface,
+                  borderRadius: BorderRadius.circular(10),
                   border: Border.all(color: QueimaiTheme.border),
                 ),
                 child: WorkoutChartCanvas(
@@ -2067,106 +2407,6 @@ class _WorkoutPreviewCard extends StatelessWidget {
             ],
           ),
         ),
-      ),
-    );
-  }
-}
-
-/// Optional route map selector inside the Treinos (ERG) tab with visual route
-/// previews (title on top, route map silhouette below), adapting cleanly between
-/// 1-column mobile and 2-column grid on wider screens.
-class _WorkoutMapSelector extends StatelessWidget {
-  const _WorkoutMapSelector({
-    required this.routes,
-    required this.selectedRoute,
-    required this.onSelect,
-  });
-
-  final List<RouteTrack> routes;
-  final RouteTrack? selectedRoute;
-  final ValueChanged<RouteTrack?> onSelect;
-
-  @override
-  Widget build(BuildContext context) {
-    final noMapSelected = selectedRoute == null;
-
-    return Container(
-      padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
-      decoration: BoxDecoration(
-        color: QueimaiTheme.background,
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: QueimaiTheme.border),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              const Expanded(
-                child: Text(
-                  'MAPA DE FUNDO (OPCIONAL)',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    color: QueimaiTheme.textSecondary,
-                    fontSize: 10.5,
-                    fontWeight: FontWeight.w700,
-                    letterSpacing: 0.9,
-                  ),
-                ),
-              ),
-              const SizedBox(width: 8),
-              ChoiceChip(
-                label: const Text(
-                  'Sem mapa',
-                  style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700),
-                ),
-                visualDensity: VisualDensity.compact,
-                materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                padding: const EdgeInsets.symmetric(horizontal: 6),
-                selected: noMapSelected,
-                selectedColor: QueimaiTheme.primary.withValues(alpha: 0.25),
-                onSelected: (_) => onSelect(null),
-              ),
-            ],
-          ),
-          const SizedBox(height: 8),
-          LayoutBuilder(
-            builder: (context, constraints) {
-              final columns = constraints.maxWidth >= 430 ? 2 : 1;
-              final rows = <Widget>[];
-
-              for (var i = 0; i < routes.length; i += columns) {
-                final rowChildren = <Widget>[];
-                for (var col = 0; col < columns; col++) {
-                  final idx = i + col;
-                  if (col > 0) rowChildren.add(const SizedBox(width: 8));
-                  if (idx < routes.length) {
-                    final r = routes[idx];
-                    rowChildren.add(
-                      Expanded(
-                        child: _RouteMiniPreviewCard(
-                          route: r,
-                          selected: selectedRoute?.id == r.id,
-                          onTap: () => onSelect(r),
-                        ),
-                      ),
-                    );
-                  } else {
-                    rowChildren.add(const Expanded(child: SizedBox.shrink()));
-                  }
-                }
-                if (rows.isNotEmpty) rows.add(const SizedBox(height: 8));
-                rows.add(Row(children: rowChildren));
-              }
-
-              return Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: rows,
-              );
-            },
-          ),
-        ],
       ),
     );
   }
@@ -2262,6 +2502,63 @@ class _RouteMiniPreviewCard extends StatelessWidget {
           ),
         ),
       ),
+    );
+  }
+}
+
+class _WorkoutManageActionsRow extends StatelessWidget {
+  const _WorkoutManageActionsRow({
+    required this.isCustom,
+    required this.onExportZwo,
+    this.onEdit,
+    this.onDelete,
+  });
+
+  final bool isCustom;
+  final VoidCallback onExportZwo;
+  final VoidCallback? onEdit;
+  final VoidCallback? onDelete;
+
+  @override
+  Widget build(BuildContext context) {
+    return Wrap(
+      spacing: 8,
+      runSpacing: 6,
+      children: [
+        if (isCustom && onEdit != null)
+          OutlinedButton.icon(
+            onPressed: onEdit,
+            style: OutlinedButton.styleFrom(
+              minimumSize: const Size(0, 34),
+              padding: const EdgeInsets.symmetric(horizontal: 10),
+            ),
+            icon: const Icon(Icons.edit_rounded, size: 15),
+            label: const Text('Editar', style: TextStyle(fontSize: 12)),
+          ),
+        OutlinedButton.icon(
+          onPressed: onExportZwo,
+          style: OutlinedButton.styleFrom(
+            minimumSize: const Size(0, 34),
+            padding: const EdgeInsets.symmetric(horizontal: 10),
+          ),
+          icon: const Icon(Icons.download_rounded, size: 15),
+          label: const Text('Exportar .ZWO', style: TextStyle(fontSize: 12)),
+        ),
+        if (isCustom && onDelete != null)
+          OutlinedButton.icon(
+            onPressed: onDelete,
+            style: OutlinedButton.styleFrom(
+              minimumSize: const Size(0, 34),
+              padding: const EdgeInsets.symmetric(horizontal: 10),
+              foregroundColor: QueimaiTheme.danger,
+              side: BorderSide(
+                color: QueimaiTheme.danger.withValues(alpha: 0.4),
+              ),
+            ),
+            icon: const Icon(Icons.delete_outline_rounded, size: 15),
+            label: const Text('Excluir', style: TextStyle(fontSize: 12)),
+          ),
+      ],
     );
   }
 }

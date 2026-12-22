@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_blue_plus/flutter_blue_plus.dart';
 import 'package:queimai/core/ble/ble_manager.dart';
 import 'package:queimai/core/ble/ble_models.dart';
+import 'package:queimai/core/config/app_config.dart';
 import 'package:queimai/core/theme/queimai_theme.dart';
 import 'package:queimai/widgets/hold_repeat_button.dart';
 import 'package:queimai/widgets/status_chip.dart';
@@ -203,66 +204,69 @@ class ConectarScreen extends StatelessWidget {
                         ),
                       ),
                     ),
-                  const SizedBox(height: 24),
-                  const _SectionHeader(title: 'Testar sem rolo'),
-                  const SizedBox(height: 8),
-                  Card(
-                    child: Padding(
-                      padding: const EdgeInsets.all(16),
-                      child: Row(
-                        children: [
-                          Container(
-                            width: 44,
-                            height: 44,
-                            decoration: BoxDecoration(
-                              color: QueimaiTheme.primary.withValues(
-                                alpha: 0.14,
+                  if (AppConfig.isDevSimulatorAvailable) ...[
+                    const SizedBox(height: 24),
+                    const _SectionHeader(title: 'Desenvolvimento (Debug)'),
+                    const SizedBox(height: 8),
+                    Card(
+                      child: Padding(
+                        padding: const EdgeInsets.all(14),
+                        child: Row(
+                          children: [
+                            Container(
+                              width: 40,
+                              height: 40,
+                              decoration: BoxDecoration(
+                                color: QueimaiTheme.primary.withValues(
+                                  alpha: 0.14,
+                                ),
+                                borderRadius: BorderRadius.circular(11),
                               ),
-                              borderRadius: BorderRadius.circular(12),
+                              child: const Icon(
+                                Icons.developer_mode_rounded,
+                                color: QueimaiTheme.primary,
+                                size: 20,
+                              ),
                             ),
-                            child: const Icon(
-                              Icons.bolt_rounded,
-                              color: QueimaiTheme.primary,
-                            ),
-                          ),
-                          const SizedBox(width: 14),
-                          const Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  'Simulador FTMS + Cinta',
-                                  style: TextStyle(
-                                    fontWeight: FontWeight.w700,
-                                    fontSize: 15,
+                            const SizedBox(width: 12),
+                            const Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    'Simulador FTMS + Cinta',
+                                    style: TextStyle(
+                                      fontWeight: FontWeight.w700,
+                                      fontSize: 14,
+                                    ),
                                   ),
-                                ),
-                                SizedBox(height: 2),
-                                Text(
-                                  'Gera pacotes reais 0x2AD2 e 0x2A37 para testar a tela de pedal.',
-                                  style: TextStyle(
-                                    color: QueimaiTheme.textSecondary,
-                                    fontSize: 12,
+                                  SizedBox(height: 2),
+                                  Text(
+                                    'Apenas em modo debug (oculto na versão de loja).',
+                                    style: TextStyle(
+                                      color: QueimaiTheme.textSecondary,
+                                      fontSize: 11.5,
+                                    ),
                                   ),
-                                ),
-                              ],
+                                ],
+                              ),
                             ),
-                          ),
-                          const SizedBox(width: 10),
-                          OutlinedButton(
-                            onPressed: bleManager.isSimulatorActive
-                                ? bleManager.stopSimulator
-                                : () => bleManager.startSimulator(),
-                            child: Text(
-                              bleManager.isSimulatorActive
-                                  ? 'Parar'
-                                  : 'Ativar',
+                            const SizedBox(width: 8),
+                            OutlinedButton(
+                              onPressed: bleManager.isSimulatorActive
+                                  ? bleManager.stopSimulator
+                                  : () => bleManager.startSimulator(),
+                              child: Text(
+                                bleManager.isSimulatorActive
+                                    ? 'Parar'
+                                    : 'Ativar',
+                              ),
                             ),
-                          ),
-                        ],
+                          ],
+                        ),
                       ),
                     ),
-                  ),
+                  ],
                 ],
               ),
             ),
@@ -340,7 +344,7 @@ class _BluetoothWarningBanner extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final text = !supported
-        ? 'Bluetooth LE indisponível neste dispositivo. Você ainda pode testar usando o Simulador abaixo.'
+        ? 'Bluetooth LE indisponível neste dispositivo. Conecte via ANT+ USB no desktop ou use um aparelho com Bluetooth.'
         : 'Bluetooth está desligado (${adapterState.name}). Ative o Bluetooth para conectar no seu rolo.';
 
     return Container(

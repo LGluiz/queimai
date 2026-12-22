@@ -1,10 +1,14 @@
+import 'dart:async';
+
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
 import 'package:queimai/core/models/route_track.dart';
 import 'package:queimai/core/models/workout_plan.dart';
 import 'package:queimai/core/routes/route_parser.dart';
 import 'package:queimai/core/routes/sample_routes.dart';
+import 'package:queimai/core/storage/workout_store.dart';
 import 'package:queimai/core/workouts/sample_workouts.dart';
+import 'package:queimai/core/workouts/workout_encoder.dart';
 import 'package:queimai/core/workouts/workout_parser.dart';
 
 enum AtividadesTab {
@@ -25,17 +29,45 @@ enum RouteResistanceOption {
 }
 
 /// ViewModel for [AtividadesScreen]: manages GPS routes (`.gpx`/`.fit`),
-/// structured ERG workouts (`.zwo`/`.mrc`/`.erg`/`.fit`), and freely combining
-/// a Route map with either elevation simulation, manual ERG, or a Workout.
+/// structured ERG workouts (presets + custom saved via [WorkoutStore] + imported),
+/// and freely combining a Route map with elevation, manual ERG, or a Workout.
 class AtividadesViewModel extends ChangeNotifier {
-  AtividadesViewModel({AtividadesTab initialTab = AtividadesTab.rotas})
-      : _activeTab = initialTab,
+  AtividadesViewModel({
+    AtividadesTab initialTab = AtividadesTab.rotas,
+    WorkoutStore? workoutStore,
+    String? initialRouteId,
+    String? initialWorkoutId,
+  })  : _activeTab = initialTab,
+        _workoutStore = workoutStore ?? WorkoutStore(),
+        _ownsWorkoutStore = workoutStore == null,
+        _initialWorkoutId = initialWorkoutId,
         _routes = SampleRoutes.all(),
-        _workouts = SampleWorkouts.all() {
-    _selectedRoute = _routes.first;
-    _selectedWorkout = _workouts.first;
-    _pairedWorkout = _workouts.first;
+        _presetWorkouts = SampleWorkouts.all() {
+    _selectedRoute = _routes.firstWhere(
+      (r) => r.id == initialRouteId,
+      orElse: () => _routes.first,
+    );
+    if (initialRouteId != null) {
+      _expandedRouteId = _selectedRoute.id;
+    }
+    _rebuildWorkoutsList();
+    _selectedWorkout = _workouts.firstWhere(
+      (w) => w.id == initialWorkoutId,
+      orElse: () => _workouts.first,
+    );
+    if (initialWorkoutId != null) {
+      _expandedWorkoutId = _selectedWorkout.id;
+    }
+    _pairedWorkout = _selectedWorkout;
+    unawaited(loadCustomWorkouts());
   }
+
+  final WorkoutStore _workoutStore;
+  final bool _ownsWorkoutStore;
+  final String? _initialWorkoutId;
+  final List<WorkoutPlan> _presetWorkouts;
+  final List<WorkoutPlan> _importedWorkouts = [];
+  bool _disposed = false;
 
   AtividadesTab _activeTab;
   final List<RouteTrack> _routes;
@@ -48,9 +80,10 @@ class AtividadesViewModel extends ChangeNotifier {
   int _routeManualErgWatts = 180;
   late WorkoutPlan _pairedWorkout;
 
-  final List<WorkoutPlan> _workouts;
+  final List<WorkoutPlan> _workouts = [];
   late WorkoutPlan _selectedWorkout;
   String? _expandedWorkoutId;
+  bool _pairMapWithWorkout = false;
   RouteTrack? _pairedRouteForWorkout;
 
   bool _isImporting = false;
@@ -70,11 +103,107 @@ class AtividadesViewModel extends ChangeNotifier {
   List<WorkoutPlan> get workouts => List.unmodifiable(_workouts);
   WorkoutPlan get selectedWorkout => _selectedWorkout;
   String? get expandedWorkoutId => _expandedWorkoutId;
+  bool get pairMapWithWorkout => _pairMapWithWorkout;
   RouteTrack? get pairedRouteForWorkout => _pairedRouteForWorkout;
 
   bool get isImporting => _isImporting;
   String? get statusMessage => _statusMessage;
   bool get isError => _isError;
+
+  Future<void> loadCustomWorkouts() async {
+    await _workoutStore.load();
+    if (_disposed) return;
+    _rebuildWorkoutsList();
+    if (_initialWorkoutId != null) {
+      final match = _workouts
+          .where((w) => w.id == _initialWorkoutId)
+          .firstOrNull;
+      if (match != null) {
+        _selectedWorkout = match;
+        _expandedWorkoutId = match.id;
+      }
+    }
+    notifyListeners();
+  }
+
+  void _rebuildWorkoutsList() {
+    final prevSelectedId = _workouts.isNotEmpty ? _selectedWorkout.id : null;
+    final prevPairedId = _workouts.isNotEmpty ? _pairedWorkout.id : null;
+
+    _workouts
+      ..clear()
+      ..addAll(_workoutStore.customWorkouts)
+      ..addAll(_importedWorkouts)
+      ..addAll(_presetWorkouts);
+
+    if (prevSelectedId != null) {
+      _selectedWorkout = _workouts.firstWhere(
+        (w) => w.id == prevSelectedId,
+        orElse: () => _workouts.first,
+      );
+    }
+    if (prevPairedId != null) {
+      _pairedWorkout = _workouts.firstWhere(
+        (w) => w.id == prevPairedId,
+        orElse: () => _workouts.first,
+      );
+    }
+  }
+
+  /// Saves a newly created or edited custom workout permanently and selects it.
+  Future<void> saveCustomWorkout(WorkoutPlan workout) async {
+    await _workoutStore.saveWorkout(workout);
+    if (_disposed) return;
+    _rebuildWorkoutsList();
+    final saved = _workouts.firstWhere(
+      (w) => w.id == workout.id,
+      orElse: () => _workouts.first,
+    );
+    _selectedWorkout = saved;
+    _expandedWorkoutId = saved.id;
+    _pairedWorkout = saved;
+    final mins = (saved.totalDurationSeconds / 60).round();
+    _statusMessage =
+        'Treino "${saved.name}" salvo ($mins min · ${saved.blocks.length} blocos).';
+    _isError = false;
+    notifyListeners();
+  }
+
+  /// Deletes a saved custom workout by [id].
+  Future<void> deleteCustomWorkout(String id) async {
+    await _workoutStore.deleteWorkout(id);
+    if (_disposed) return;
+    _rebuildWorkoutsList();
+    if (_expandedWorkoutId == id) {
+      _expandedWorkoutId = null;
+    }
+    _statusMessage = 'Treino personalizado excluído.';
+    _isError = false;
+    notifyListeners();
+  }
+
+  /// Exports a workout plan as a `.zwo` XML file to Downloads / Save dialog.
+  Future<void> exportWorkoutToZwo(WorkoutPlan workout) async {
+    if (_isImporting) return;
+    _isImporting = true;
+    _statusMessage = null;
+    _isError = false;
+    notifyListeners();
+
+    try {
+      final msg = await WorkoutEncoder.exportZwoToDevice(workout);
+      if (msg != null) {
+        _statusMessage = msg;
+        _isError = false;
+      }
+    } catch (e) {
+      _statusMessage = 'Erro ao exportar .ZWO: $e';
+      _isError = true;
+    } finally {
+      _isImporting = false;
+      if (!_disposed) notifyListeners();
+    }
+  }
 
   void setTab(AtividadesTab tab) {
     if (_activeTab == tab) return;
@@ -136,6 +265,12 @@ class AtividadesViewModel extends ChangeNotifier {
   void setPairedWorkout(WorkoutPlan workout) {
     if (_pairedWorkout.id == workout.id) return;
     _pairedWorkout = workout;
+    notifyListeners();
+  }
+
+  void setPairMapWithWorkout(bool value) {
+    if (_pairMapWithWorkout == value) return;
+    _pairMapWithWorkout = value;
     notifyListeners();
   }
 
@@ -208,7 +343,7 @@ class AtividadesViewModel extends ChangeNotifier {
       _isError = true;
     } finally {
       _isImporting = false;
-      notifyListeners();
+      if (!_disposed) notifyListeners();
     }
   }
 
@@ -243,7 +378,8 @@ class AtividadesViewModel extends ChangeNotifier {
         fileName: file.name,
       );
 
-      _workouts.insert(0, plan);
+      _importedWorkouts.insert(0, plan);
+      _rebuildWorkoutsList();
       _selectedWorkout = plan;
       _expandedWorkoutId = plan.id;
       _pairedWorkout = plan;
@@ -256,7 +392,16 @@ class AtividadesViewModel extends ChangeNotifier {
       _isError = true;
     } finally {
       _isImporting = false;
-      notifyListeners();
+      if (!_disposed) notifyListeners();
     }
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    if (_ownsWorkoutStore) {
+      _workoutStore.dispose();
+    }
+    super.dispose();
   }
 }

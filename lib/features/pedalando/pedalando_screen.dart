@@ -418,6 +418,7 @@ class _PedalandoScreenState extends State<PedalandoScreen> {
                               workout: workout,
                               progress: progress,
                               zoneColor: zoneColor,
+                              currentCadenceRpm: _viewModel.currentCadenceRpm,
                               nextBlock: nextBlock,
                               nextWatts: nextWatts,
                               compact: true,
@@ -818,6 +819,7 @@ class _PedalandoScreenState extends State<PedalandoScreen> {
                       workout: workout,
                       progress: progress,
                       zoneColor: zoneColor,
+                      currentCadenceRpm: _viewModel.currentCadenceRpm,
                       nextBlock: nextBlock,
                       nextWatts: nextWatts,
                       compact: isCompactHeight,
@@ -1288,6 +1290,7 @@ class _PedalandoScreenState extends State<PedalandoScreen> {
                 workout: workout,
                 progress: progress,
                 zoneColor: zoneColor,
+                currentCadenceRpm: _viewModel.currentCadenceRpm,
                 nextBlock: nextBlock,
                 nextWatts: nextWatts,
                 compact: true,
@@ -1967,7 +1970,9 @@ class _MiniWorkoutHudStrip extends StatelessWidget {
                       ),
                     ),
                     Text(
-                      'Bloco ${progress.blockIndex + 1}/$totalBlocks',
+                      progress.targetCadenceRpm != null
+                          ? 'Bloco ${progress.blockIndex + 1}/$totalBlocks · Alvo ${progress.targetCadenceRpm} rpm'
+                          : 'Bloco ${progress.blockIndex + 1}/$totalBlocks',
                       style: const TextStyle(
                         color: QueimaiTheme.textSecondary,
                         fontSize: 10.5,
@@ -2167,6 +2172,7 @@ class _WorkoutIntervalBanner extends StatelessWidget {
     required this.workout,
     required this.progress,
     required this.zoneColor,
+    required this.currentCadenceRpm,
     required this.nextBlock,
     required this.nextWatts,
     required this.compact,
@@ -2175,12 +2181,36 @@ class _WorkoutIntervalBanner extends StatelessWidget {
   final WorkoutPlan workout;
   final WorkoutProgress progress;
   final Color zoneColor;
+  final double currentCadenceRpm;
   final WorkoutBlock? nextBlock;
   final int? nextWatts;
   final bool compact;
 
   @override
   Widget build(BuildContext context) {
+    final targetCad = progress.targetCadenceRpm;
+    final cadDiff = targetCad != null
+        ? (currentCadenceRpm.round() - targetCad)
+        : 0;
+    final cadInRange = targetCad != null &&
+        currentCadenceRpm > 0 &&
+        cadDiff.abs() <= 5;
+    final cadColor = targetCad == null
+        ? QueimaiTheme.textSecondary
+        : (cadInRange
+              ? QueimaiTheme.success
+              : (currentCadenceRpm > 0
+                    ? QueimaiTheme.warning
+                    : QueimaiTheme.primarySoft));
+    final cadHint = targetCad == null
+        ? ''
+        : (currentCadenceRpm <= 0
+              ? '$targetCad rpm'
+              : (cadInRange
+                    ? '$targetCad rpm ✓'
+                    : (cadDiff < 0
+                          ? '↑ $targetCad rpm'
+                          : '↓ $targetCad rpm')));
     return Container(
       padding: EdgeInsets.all(compact ? 11 : 14),
       decoration: BoxDecoration(
@@ -2209,10 +2239,19 @@ class _WorkoutIntervalBanner extends StatelessWidget {
                   ),
                 ),
               ),
-              const SizedBox(width: 8),
+              const SizedBox(width: 6),
+              if (targetCad != null) ...[
+                StatusChip(
+                  label: cadHint,
+                  color: cadColor,
+                  icon: Icons.speed_rounded,
+                ),
+                const SizedBox(width: 5),
+              ],
               StatusChip(
-                label:
-                    '${progress.targetZone.code} · ${progress.targetZone.label}',
+                label: targetCad != null && compact
+                    ? progress.targetZone.code
+                    : '${progress.targetZone.code} · ${progress.targetZone.label}',
                 color: zoneColor,
               ),
             ],

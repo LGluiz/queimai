@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:ui' show PointerDeviceKind;
 
 import 'package:flutter/material.dart';
 import 'package:queimai/core/ble/ble_manager.dart';
@@ -74,6 +75,7 @@ class _QueimaiAppState extends State<QueimaiApp> {
     return MaterialApp(
       title: 'Queimai',
       debugShowCheckedModeBanner: false,
+      scrollBehavior: const _QueimaiScrollBehavior(),
       themeMode: ThemeMode.dark,
       darkTheme: QueimaiTheme.dark(),
       home: InicioScreen(
@@ -83,4 +85,19 @@ class _QueimaiAppState extends State<QueimaiApp> {
       ),
     );
   }
+}
+
+/// Enables horizontal/vertical drag scrolling with mouse, trackpad, touch, and
+/// stylus across Desktop, Web, Tablet, and Mobile.
+class _QueimaiScrollBehavior extends MaterialScrollBehavior {
+  const _QueimaiScrollBehavior();
+
+  @override
+  Set<PointerDeviceKind> get dragDevices => {
+    PointerDeviceKind.touch,
+    PointerDeviceKind.mouse,
+    PointerDeviceKind.trackpad,
+    PointerDeviceKind.stylus,
+    PointerDeviceKind.unknown,
+  };
 }

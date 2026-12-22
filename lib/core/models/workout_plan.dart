@@ -10,6 +10,8 @@ class WorkoutBlock {
     double? endFtpFraction,
     this.fixedStartWatts,
     this.fixedEndWatts,
+    this.targetCadenceRpm,
+    this.isFreeRide = false,
   }) : endFtpFraction = endFtpFraction ?? startFtpFraction;
 
   final String label;
@@ -26,9 +28,39 @@ class WorkoutBlock {
   final int? fixedStartWatts;
   final int? fixedEndWatts;
 
+  /// Optional target cadence cue in RPM (e.g. `85`, `95`, `105` — Zwift `Cadence`).
+  final int? targetCadenceRpm;
+
+  /// True for FreeRide blocks where rider pedals freely without strict power lock.
+  final bool isFreeRide;
+
   bool get isRamp => (endFtpFraction - startFtpFraction).abs() > 0.01;
 
   double get avgFtpFraction => (startFtpFraction + endFtpFraction) / 2.0;
+
+  WorkoutBlock copyWith({
+    String? label,
+    int? durationSeconds,
+    double? startFtpFraction,
+    double? endFtpFraction,
+    int? fixedStartWatts,
+    int? fixedEndWatts,
+    int? targetCadenceRpm,
+    bool clearCadence = false,
+    bool? isFreeRide,
+  }) {
+    return WorkoutBlock(
+      label: label ?? this.label,
+      durationSeconds: durationSeconds ?? this.durationSeconds,
+      startFtpFraction: startFtpFraction ?? this.startFtpFraction,
+      endFtpFraction: endFtpFraction ?? this.endFtpFraction,
+      fixedStartWatts: fixedStartWatts ?? this.fixedStartWatts,
+      fixedEndWatts: fixedEndWatts ?? this.fixedEndWatts,
+      targetCadenceRpm:
+          clearCadence ? null : (targetCadenceRpm ?? this.targetCadenceRpm),
+      isFreeRide: isFreeRide ?? this.isFreeRide,
+    );
+  }
 
   /// Target watts at [progressInBlock] (`0.0` to `1.0`) for the given [ftpW]
   /// and intensity bias multiplier [biasScale].
@@ -53,6 +85,30 @@ class WorkoutBlock {
   PowerZone zoneForFtp(int ftpW) {
     final watts = targetWattsAt(progressInBlock: 0.5, ftpW: ftpW);
     return ZonasCalc.powerZone(powerW: watts, ftpW: ftpW) ?? PowerZone.z1;
+  }
+
+  Map<String, dynamic> toJson() => {
+        'label': label,
+        'durationSeconds': durationSeconds,
+        'startFtpFraction': startFtpFraction,
+        'endFtpFraction': endFtpFraction,
+        if (fixedStartWatts != null) 'fixedStartWatts': fixedStartWatts,
+        if (fixedEndWatts != null) 'fixedEndWatts': fixedEndWatts,
+        if (targetCadenceRpm != null) 'targetCadenceRpm': targetCadenceRpm,
+        if (isFreeRide) 'isFreeRide': true,
+      };
+
+  factory WorkoutBlock.fromJson(Map<String, dynamic> json) {
+    return WorkoutBlock(
+      label: (json['label'] as String?) ?? 'Bloco',
+      durationSeconds: (json['durationSeconds'] as num?)?.round() ?? 60,
+      startFtpFraction: (json['startFtpFraction'] as num?)?.toDouble() ?? 0.65,
+      endFtpFraction: (json['endFtpFraction'] as num?)?.toDouble(),
+      fixedStartWatts: (json['fixedStartWatts'] as num?)?.round(),
+      fixedEndWatts: (json['fixedEndWatts'] as num?)?.round(),
+      targetCadenceRpm: (json['targetCadenceRpm'] as num?)?.round(),
+      isFreeRide: (json['isFreeRide'] as bool?) ?? false,
+    );
   }
 }
 
@@ -83,6 +139,8 @@ class WorkoutProgress {
   final int targetWatts;
   final PowerZone targetZone;
   final bool finished;
+
+  int? get targetCadenceRpm => block.targetCadenceRpm;
 }
 
 /// Structured power-based cycling workout executed automatically in ERG mode.
@@ -93,6 +151,8 @@ class WorkoutPlan {
     required this.description,
     required this.sourceFormat,
     required this.blocks,
+    this.tags = const [],
+    this.isCustom = false,
   });
 
   final String id;
@@ -100,6 +160,8 @@ class WorkoutPlan {
   final String description;
   final String sourceFormat;
   final List<WorkoutBlock> blocks;
+  final List<String> tags;
+  final bool isCustom;
 
   int get totalDurationSeconds =>
       blocks.fold(0, (sum, b) => sum + b.durationSeconds);
@@ -111,6 +173,18 @@ class WorkoutPlan {
       if (b.endFtpFraction > maxVal) maxVal = b.endFtpFraction;
     }
     return maxVal;
+  }
+
+  /// Estimates Training Stress Score (TSS / Stress Points) for this workout.
+  int estimatedTss({required int ftpW}) {
+    if (ftpW <= 0 || blocks.isEmpty) return 0;
+    var tss = 0.0;
+    for (final b in blocks) {
+      final avgW = b.targetWattsAt(progressInBlock: 0.5, ftpW: ftpW);
+      final intensityFactor = avgW / ftpW;
+      tss += (b.durationSeconds / 3600.0) * intensityFactor * intensityFactor * 100.0;
+    }
+    return tss.round();
   }
 
   /// Estimates total kcal burned completing this workout at [ftpW].
@@ -138,6 +212,69 @@ class WorkoutPlan {
       acc += blocks[i].durationSeconds;
     }
     return acc;
+  }
+
+  WorkoutPlan copyWith({
+    String? id,
+    String? name,
+    String? description,
+    String? sourceFormat,
+    List<WorkoutBlock>? blocks,
+    List<String>? tags,
+    bool? isCustom,
+  }) {
+    return WorkoutPlan(
+      id: id ?? this.id,
+      name: name ?? this.name,
+      description: description ?? this.description,
+      sourceFormat: sourceFormat ?? this.sourceFormat,
+      blocks: blocks ?? this.blocks,
+      tags: tags ?? this.tags,
+      isCustom: isCustom ?? this.isCustom,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'name': name,
+        'description': description,
+        'sourceFormat': sourceFormat,
+        'tags': tags,
+        'isCustom': isCustom,
+        'blocks': blocks.map((b) => b.toJson()).toList(),
+      };
+
+  factory WorkoutPlan.fromJson(Map<String, dynamic> json) {
+    final rawBlocks = json['blocks'];
+    final parsedBlocks = <WorkoutBlock>[];
+    if (rawBlocks is List) {
+      for (final item in rawBlocks) {
+        if (item is Map<String, dynamic>) {
+          parsedBlocks.add(WorkoutBlock.fromJson(item));
+        } else if (item is Map) {
+          parsedBlocks.add(
+            WorkoutBlock.fromJson(Map<String, dynamic>.from(item)),
+          );
+        }
+      }
+    }
+    final rawTags = json['tags'];
+    final parsedTags = <String>[];
+    if (rawTags is List) {
+      for (final t in rawTags) {
+        if (t is String && t.trim().isNotEmpty) parsedTags.add(t.trim());
+      }
+    }
+    return WorkoutPlan(
+      id: (json['id'] as String?) ??
+          'custom_${DateTime.now().microsecondsSinceEpoch}',
+      name: (json['name'] as String?) ?? 'Meu Treino',
+      description: (json['description'] as String?) ?? '',
+      sourceFormat: (json['sourceFormat'] as String?) ?? 'ZWO',
+      tags: parsedTags,
+      isCustom: (json['isCustom'] as bool?) ?? true,
+      blocks: parsedBlocks,
+    );
   }
 
   /// Computes the active block, countdowns, and ERG target watts at [elapsedSeconds].

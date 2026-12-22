@@ -7,6 +7,7 @@ import 'package:queimai/core/storage/treino_history_store.dart';
 import 'package:queimai/core/theme/queimai_theme.dart';
 import 'package:queimai/core/workouts/sample_workouts.dart';
 import 'package:queimai/features/atividades/atividades_screen.dart';
+import 'package:queimai/features/inicio/inicio_screen.dart';
 import 'package:queimai/features/pedalando/pedalando_screen.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -56,13 +57,7 @@ void main() {
       expect(find.text('100% Real'), findsOneWidget);
       expect(find.text('Circuito (repetir voltas)'), findsOneWidget);
       expect(find.text('Simular rota'), findsOneWidget);
-      expect(find.text('Simulador'), findsOneWidget);
-
-      // Verify both buttons are side-by-side (same vertical row)
-      final simRouteCenter = tester.getCenter(find.text('Simular rota'));
-      final simTestCenter = tester.getCenter(find.text('Simulador'));
-      expect((simRouteCenter.dy - simTestCenter.dy).abs(), lessThan(6.0));
-      expect(simRouteCenter.dx, lessThan(simTestCenter.dx));
+      expect(find.text('Simulador'), findsNothing);
 
       // Switch to Treinos (ERG) tab -> all workouts visible immediately
       await tester.tap(find.text('Treinos (ERG)'));
@@ -76,11 +71,7 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('Iniciar treino'), findsOneWidget);
-      expect(find.text('Simulador'), findsOneWidget);
-      final startCenter = tester.getCenter(find.text('Iniciar treino'));
-      final workoutSimCenter = tester.getCenter(find.text('Simulador'));
-      expect((startCenter.dy - workoutSimCenter.dy).abs(), lessThan(6.0));
-      expect(startCenter.dx, lessThan(workoutSimCenter.dx));
+      expect(find.text('Simulador'), findsNothing);
     },
   );
 
@@ -111,11 +102,11 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // Master list on left AND preview on right simultaneously
+      // Master list on left AND preview on right simultaneously (clean store UI, no simulator shortcut)
       expect(find.text('Circuito Serra (6 km)'), findsNWidgets(2));
       expect(find.text('Pista Oval Speed (2 km)'), findsOneWidget);
       expect(find.text('Simular rota'), findsOneWidget);
-      expect(find.text('Testar no simulador'), findsOneWidget);
+      expect(find.text('Testar no simulador'), findsNothing);
 
       // Tapping another route updates the side preview panel
       await tester.tap(find.text('Pista Oval Speed (2 km)'));
@@ -126,7 +117,7 @@ void main() {
       await tester.tap(find.text('Treinos (ERG)'));
       await tester.pumpAndSettle();
       expect(find.text('Iniciar treino (ERG)'), findsOneWidget);
-      expect(find.text('Testar no simulador'), findsOneWidget);
+      expect(find.text('Testar no simulador'), findsNothing);
     },
   );
 
@@ -207,6 +198,59 @@ void main() {
         expect(find.text('Pedalando'), findsOneWidget);
         expect(find.text('POTÊNCIA'), findsOneWidget);
         expect(find.text('CALORIAS QUEIMADAS'), findsOneWidget);
+
+        ble.dispose();
+        history.dispose();
+        perfil.dispose();
+      }
+
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+    },
+  );
+
+  testWidgets(
+    'InicioScreen Zwift-inspired hub renders cleanly on phone portrait, phone landscape, and tablet landscape',
+    (tester) async {
+      final sizes = <Size>[
+        const Size(375 * 2, 812 * 2),
+        const Size(812 * 2, 375 * 2),
+        const Size(1180 * 2, 820 * 2),
+      ];
+
+      for (final size in sizes) {
+        tester.view.physicalSize = size;
+        tester.view.devicePixelRatio = 2.0;
+
+        final ble = BleManager(enableDesktopAnt: false);
+        final history = TreinoHistoryStore();
+        final perfil = PerfilStore();
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: QueimaiTheme.dark(),
+            home: InicioScreen(
+              key: ValueKey('home_$size'),
+              bleManager: ble,
+              historyStore: history,
+              perfilStore: perfil,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('Queimai'), findsOneWidget);
+        expect(find.text('Pedalar agora'), findsOneWidget);
+        expect(find.text('META SEMANAL'), findsOneWidget);
+        final forYouFinder = find.text('PARA VOCÊ · PRONTO PARA PEDALAR');
+        await tester.scrollUntilVisible(
+          forYouFinder,
+          200,
+          scrollable: find.byType(Scrollable).first,
+        );
+        await tester.pumpAndSettle();
+        expect(forYouFinder, findsOneWidget);
+        expect(find.text('Criar treino'), findsWidgets);
 
         ble.dispose();
         history.dispose();

@@ -30,6 +30,7 @@ class PerfilStore extends ChangeNotifier {
             fcMaxCustom: (map['fcMaxCustom'] as num?)?.toInt(),
             eficiencia: (map['eficiencia'] as num?)?.toDouble() ??
                 CaloriasCalc.defaultEfficiency,
+            metaSemanalMin: (map['metaSemanalMin'] as num?)?.toInt() ?? 180,
           );
         }
       } catch (_) {}
@@ -50,6 +51,7 @@ class PerfilStore extends ChangeNotifier {
         'ftpW': next.ftpW,
         'fcMaxCustom': next.fcMaxCustom,
         'eficiencia': next.eficiencia,
+        'metaSemanalMin': next.metaSemanalMin,
       }),
     );
   }

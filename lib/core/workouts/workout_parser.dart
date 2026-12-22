@@ -57,9 +57,21 @@ abstract final class WorkoutParser {
       throw const FormatException('Arquivo .ZWO sem tag <workout>.');
     }
 
+    final tags = <String>[];
+    final tagsEl = root.findElements('tags').firstOrNull;
+    if (tagsEl != null) {
+      for (final t in tagsEl.findElements('tag')) {
+        final tagName = t.getAttribute('name')?.trim();
+        if (tagName != null && tagName.isNotEmpty) {
+          tags.add(tagName);
+        }
+      }
+    }
+
     final blocks = <WorkoutBlock>[];
     for (final child in workoutEl.childElements) {
       final tag = child.name.local.toLowerCase();
+      final cadence = _parseOptionalIntAttr(child, 'Cadence');
 
       if (tag == 'warmup') {
         final dur = _parseIntAttr(child, 'Duration', 300);
@@ -71,6 +83,7 @@ abstract final class WorkoutParser {
             durationSeconds: dur,
             startFtpFraction: low,
             endFtpFraction: high,
+            targetCadenceRpm: cadence,
           ),
         );
       } else if (tag == 'cooldown') {
@@ -83,6 +96,7 @@ abstract final class WorkoutParser {
             durationSeconds: dur,
             startFtpFraction: low,
             endFtpFraction: high,
+            targetCadenceRpm: cadence,
           ),
         );
       } else if (tag == 'steadystate') {
@@ -93,6 +107,7 @@ abstract final class WorkoutParser {
             label: _labelForFtpFraction(power),
             durationSeconds: dur,
             startFtpFraction: power,
+            targetCadenceRpm: cadence,
           ),
         );
       } else if (tag == 'ramp') {
@@ -105,6 +120,7 @@ abstract final class WorkoutParser {
             durationSeconds: dur,
             startFtpFraction: low,
             endFtpFraction: high,
+            targetCadenceRpm: cadence,
           ),
         );
       } else if (tag == 'intervalst') {
@@ -113,6 +129,7 @@ abstract final class WorkoutParser {
         final offDur = _parseIntAttr(child, 'OffDuration', 60);
         final onPower = _parseDoubleAttr(child, 'OnPower', 1.0);
         final offPower = _parseDoubleAttr(child, 'OffPower', 0.60);
+        final restingCadence = _parseOptionalIntAttr(child, 'CadenceResting');
         for (var i = 1; i <= repeat; i++) {
           if (onDur > 0) {
             blocks.add(
@@ -120,6 +137,7 @@ abstract final class WorkoutParser {
                 label: 'Tiro $i/$repeat · ${_zoneTag(onPower)}',
                 durationSeconds: onDur,
                 startFtpFraction: onPower,
+                targetCadenceRpm: cadence,
               ),
             );
           }
@@ -129,6 +147,7 @@ abstract final class WorkoutParser {
                 label: 'Descanso $i/$repeat · ${_zoneTag(offPower)}',
                 durationSeconds: offDur,
                 startFtpFraction: offPower,
+                targetCadenceRpm: restingCadence,
               ),
             );
           }
@@ -140,6 +159,8 @@ abstract final class WorkoutParser {
             label: 'Pedal livre',
             durationSeconds: dur,
             startFtpFraction: 0.65,
+            targetCadenceRpm: cadence,
+            isFreeRide: true,
           ),
         );
       }
@@ -156,6 +177,7 @@ abstract final class WorkoutParser {
           ? desc
           : 'Treino estruturado importado de arquivo .ZWO',
       sourceFormat: 'ZWO',
+      tags: tags,
       blocks: blocks,
     );
   }
@@ -486,6 +508,14 @@ abstract final class WorkoutParser {
     final raw = el.getAttribute(attr);
     if (raw == null) return fallback;
     return double.tryParse(raw)?.round() ?? fallback;
+  }
+
+  static int? _parseOptionalIntAttr(XmlElement el, String attr) {
+    final raw = el.getAttribute(attr);
+    if (raw == null) return null;
+    final parsed = double.tryParse(raw)?.round();
+    if (parsed == null || parsed <= 0) return null;
+    return parsed;
   }
 
   static double _parseDoubleAttr(XmlElement el, String attr, double fallback) {
