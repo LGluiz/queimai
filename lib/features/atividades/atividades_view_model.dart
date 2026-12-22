@@ -12,8 +12,21 @@ enum AtividadesTab {
   treinos,
 }
 
-/// ViewModel for [AtividadesScreen]: manages both GPS routes (`.gpx`/`.fit`)
-/// and structured ERG workouts (`.zwo`/`.mrc`/`.erg`/`.fit`).
+/// How the smart trainer resistance should be controlled when riding a Route map.
+enum RouteResistanceOption {
+  /// Follow the route's real elevation slopes (50% / 75% / 100%).
+  elevation,
+
+  /// Hold a user-selected manual ERG target power (W) on the route map.
+  ergManual,
+
+  /// Execute a structured ERG workout on top of the route map.
+  ergWorkout,
+}
+
+/// ViewModel for [AtividadesScreen]: manages GPS routes (`.gpx`/`.fit`),
+/// structured ERG workouts (`.zwo`/`.mrc`/`.erg`/`.fit`), and freely combining
+/// a Route map with either elevation simulation, manual ERG, or a Workout.
 class AtividadesViewModel extends ChangeNotifier {
   AtividadesViewModel({AtividadesTab initialTab = AtividadesTab.rotas})
       : _activeTab = initialTab,
@@ -21,6 +34,7 @@ class AtividadesViewModel extends ChangeNotifier {
         _workouts = SampleWorkouts.all() {
     _selectedRoute = _routes.first;
     _selectedWorkout = _workouts.first;
+    _pairedWorkout = _workouts.first;
   }
 
   AtividadesTab _activeTab;
@@ -29,10 +43,15 @@ class AtividadesViewModel extends ChangeNotifier {
   String? _expandedRouteId;
   double _difficultyScale = 1.0;
   bool _loopRoute = true;
+  RouteResistanceOption _routeResistanceOption =
+      RouteResistanceOption.elevation;
+  int _routeManualErgWatts = 180;
+  late WorkoutPlan _pairedWorkout;
 
   final List<WorkoutPlan> _workouts;
   late WorkoutPlan _selectedWorkout;
   String? _expandedWorkoutId;
+  RouteTrack? _pairedRouteForWorkout;
 
   bool _isImporting = false;
   String? _statusMessage;
@@ -44,10 +63,14 @@ class AtividadesViewModel extends ChangeNotifier {
   String? get expandedRouteId => _expandedRouteId;
   double get difficultyScale => _difficultyScale;
   bool get loopRoute => _loopRoute;
+  RouteResistanceOption get routeResistanceOption => _routeResistanceOption;
+  int get routeManualErgWatts => _routeManualErgWatts;
+  WorkoutPlan get pairedWorkout => _pairedWorkout;
 
   List<WorkoutPlan> get workouts => List.unmodifiable(_workouts);
   WorkoutPlan get selectedWorkout => _selectedWorkout;
   String? get expandedWorkoutId => _expandedWorkoutId;
+  RouteTrack? get pairedRouteForWorkout => _pairedRouteForWorkout;
 
   bool get isImporting => _isImporting;
   String? get statusMessage => _statusMessage;
@@ -90,6 +113,35 @@ class AtividadesViewModel extends ChangeNotifier {
   void setLoopRoute(bool value) {
     if (_loopRoute == value) return;
     _loopRoute = value;
+    notifyListeners();
+  }
+
+  void setRouteResistanceOption(RouteResistanceOption option) {
+    if (_routeResistanceOption == option) return;
+    _routeResistanceOption = option;
+    notifyListeners();
+  }
+
+  void setRouteManualErgWatts(int watts) {
+    final clamped = watts.clamp(50, 600);
+    if (_routeManualErgWatts == clamped) return;
+    _routeManualErgWatts = clamped;
+    notifyListeners();
+  }
+
+  void adjustRouteManualErgWatts(int deltaW) {
+    setRouteManualErgWatts(_routeManualErgWatts + deltaW);
+  }
+
+  void setPairedWorkout(WorkoutPlan workout) {
+    if (_pairedWorkout.id == workout.id) return;
+    _pairedWorkout = workout;
+    notifyListeners();
+  }
+
+  void setPairedRouteForWorkout(RouteTrack? route) {
+    if (_pairedRouteForWorkout?.id == route?.id) return;
+    _pairedRouteForWorkout = route;
     notifyListeners();
   }
 
@@ -194,6 +246,7 @@ class AtividadesViewModel extends ChangeNotifier {
       _workouts.insert(0, plan);
       _selectedWorkout = plan;
       _expandedWorkoutId = plan.id;
+      _pairedWorkout = plan;
       final mins = (plan.totalDurationSeconds / 60).round();
       _statusMessage =
           'Treino "${plan.name}" importado ($mins min · ${plan.blocks.length} blocos).';

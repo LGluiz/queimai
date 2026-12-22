@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:queimai/core/ble/ble_manager.dart';
 import 'package:queimai/core/ble/ble_models.dart';
 import 'package:queimai/core/calc/calorias.dart';
+import 'package:queimai/core/calc/cycling_physics.dart';
 import 'package:queimai/core/calc/zonas.dart';
 import 'package:queimai/core/models/amostra.dart';
 import 'package:queimai/core/models/perfil.dart';
@@ -20,11 +21,31 @@ enum RideSessionState {
   paused,
 }
 
+/// Active resistance control mode for the current ride session.
+///
+/// Completely decoupled from whether a route map is displayed:
+/// a rider can ride on a map using real road slope ([routeSimulation]),
+/// fixed target watts ([ergManual]), or a structured workout ([ergWorkout]).
+enum RideControlMode {
+  /// No automatic trainer resistance override (free ride without route).
+  free,
+
+  /// Trainer simulates the active route's road gradient (SIM mode).
+  routeSimulation,
+
+  /// Trainer holds a user-chosen manual ERG target power in watts.
+  ergManual,
+
+  /// Trainer automatically follows the active structured workout's ERG blocks.
+  ergWorkout,
+}
+
 /// ViewModel for the live cycling screen (Pedalando).
 ///
-/// Integrates real-time FTMS + HR telemetry into active ride totals (kcal,
-/// mechanical kJ, distance, averages/maximums) while preserving totals across
-/// brief BLE drops and automatic reconnections.
+/// Integrates real-time FTMS / ANT+ + HR telemetry, a single conflict-free
+/// [RideControlMode] state machine, and [CyclingPhysics] virtual speed/distance
+/// whenever a route map is active (so climbing/descending speed always matches
+/// real wattage, rider weight, and road slope — even in ERG mode!).
 class PedalandoViewModel extends ChangeNotifier {
   PedalandoViewModel({
     required this._bleManager,
@@ -32,10 +53,17 @@ class PedalandoViewModel extends ChangeNotifier {
     Perfil? perfil,
     this._activeRoute,
     this._activeWorkout,
-    this._gradeDifficultyScale = 1.0,
+    double gradeDifficultyScale = 1.0,
     this._loopRoute = true,
+    RideControlMode? initialControlMode,
+    int? initialManualErgWatts,
     this._enableWakelock = true,
-  }) : _fallbackPerfil = perfil ?? const Perfil() {
+  })  : _fallbackPerfil = perfil ?? const Perfil(),
+        _gradeDifficultyScale = gradeDifficultyScale.clamp(0.25, 1.0) {
+    _controlMode = _resolveInitialControlMode(initialControlMode);
+    _manualErgTargetW = (initialManualErgWatts ?? _bleManager.ergTargetPowerW)
+        .clamp(30, 1200);
+
     _bikeSub = _bleManager.bikeDataStream.listen(_onBikeData);
     _hrSub = _bleManager.heartRateStream.listen(_onHeartRateData);
     _bleManager.addListener(_onBleStateChanged);
@@ -46,11 +74,21 @@ class PedalandoViewModel extends ChangeNotifier {
     if (latestBike != null) {
       _currentPowerW = latestBike.instantaneousPowerW ?? 0;
       _currentCadenceRpm = latestBike.instantaneousCadenceRpm ?? 0;
-      _currentSpeedKmh = latestBike.instantaneousSpeedKmh ?? 0;
+      _rawTrainerSpeedKmh = latestBike.instantaneousSpeedKmh ?? 0;
     }
     final latestHr = _bleManager.latestHeartRateData;
     if (latestHr != null) {
       _currentHeartRateBpm = latestHr.bpm;
+    }
+
+    // Defer initial ERG sync to a microtask so BleManager.notifyListeners()
+    // never fires synchronously while the widget tree is locked in initState().
+    if (_controlMode == RideControlMode.ergManual) {
+      scheduleMicrotask(() {
+        if (!_disposed && _controlMode == RideControlMode.ergManual) {
+          _applyManualErgMode(force: true);
+        }
+      });
     }
   }
 
@@ -59,9 +97,14 @@ class PedalandoViewModel extends ChangeNotifier {
   final Perfil _fallbackPerfil;
   final RouteTrack? _activeRoute;
   final WorkoutPlan? _activeWorkout;
-  final double _gradeDifficultyScale;
+  double _gradeDifficultyScale;
   final bool _loopRoute;
   final bool _enableWakelock;
+
+  bool _disposed = false;
+  late RideControlMode _controlMode;
+  late int _manualErgTargetW;
+  bool _syncingControlToBle = false;
 
   double _smoothedGradePercent = 0.0;
   int _lastLapNumber = 1;
@@ -79,7 +122,8 @@ class PedalandoViewModel extends ChangeNotifier {
 
   int _currentPowerW = 0;
   double _currentCadenceRpm = 0;
-  double _currentSpeedKmh = 0;
+  double _rawTrainerSpeedKmh = 0;
+  double _virtualSpeedMs = 0;
   int? _currentHeartRateBpm;
 
   int _elapsedSeconds = 0;
@@ -109,6 +153,11 @@ class PedalandoViewModel extends ChangeNotifier {
   bool get hasActiveRoute => _activeRoute != null;
   WorkoutPlan? get activeWorkout => _activeWorkout;
   bool get hasActiveWorkout => _activeWorkout != null;
+  bool get hasCombinedRouteAndWorkout =>
+      _activeRoute != null && _activeWorkout != null;
+
+  RideControlMode get controlMode => _controlMode;
+  int get manualErgTargetW => _manualErgTargetW;
   double get gradeDifficultyScale => _gradeDifficultyScale;
   bool get loopRoute => _loopRoute;
   double get workoutBiasScale => _workoutBiasScale;
@@ -116,12 +165,19 @@ class PedalandoViewModel extends ChangeNotifier {
   RoutePosition? get routePosition =>
       _activeRoute?.positionAt(_distanceKm * 1000.0, loop: _loopRoute);
 
-  /// Current effective road grade (%) sent to the trainer (after difficulty scale).
-  double get currentRouteGradePercent {
+  /// Real road slope (%) at the rider's current position on the active route.
+  /// Always used by [CyclingPhysics] so speed reflects real climbs and descents
+  /// regardless of trainer difficulty or ERG mode.
+  double get rawRouteGradePercent {
     final pos = routePosition;
     if (pos == null || pos.finished) return 0.0;
-    return pos.gradePercent * _gradeDifficultyScale;
+    return pos.gradePercent;
   }
+
+  /// Effective road grade (%) sent to the smart trainer brake when in
+  /// [RideControlMode.routeSimulation] (after difficulty scale).
+  double get currentRouteGradePercent =>
+      rawRouteGradePercent * _gradeDifficultyScale;
 
   /// Live snapshot of the structured workout execution.
   WorkoutProgress? get workoutProgress => _activeWorkout?.stateAt(
@@ -134,7 +190,13 @@ class PedalandoViewModel extends ChangeNotifier {
 
   int get currentPowerW => _currentPowerW;
   double get currentCadenceRpm => _currentCadenceRpm;
-  double get currentSpeedKmh => _currentSpeedKmh;
+
+  /// Displayed live speed in km/h.
+  /// When riding a route map, computed from [CyclingPhysics] (power + weight +
+  /// real road grade) so uphill/downhill speed is always physically realistic.
+  double get currentSpeedKmh =>
+      _activeRoute != null ? (_virtualSpeedMs * 3.6) : _rawTrainerSpeedKmh;
+
   int? get currentHeartRateBpm => _currentHeartRateBpm;
 
   int get elapsedSeconds => _elapsedSeconds;
@@ -143,8 +205,9 @@ class PedalandoViewModel extends ChangeNotifier {
   double get totalKcal => _totalKcal;
   double get distanceKm => _distanceKm;
 
-  int get avgPowerW =>
-      _powerSamplesCount == 0 ? 0 : (_powerSamplesSum / _powerSamplesCount).round();
+  int get avgPowerW => _powerSamplesCount == 0
+      ? 0
+      : (_powerSamplesSum / _powerSamplesCount).round();
   int get maxPowerW => _maxPowerW;
 
   int get avgCadenceRpm => _cadenceSamplesCount == 0
@@ -174,6 +237,90 @@ class PedalandoViewModel extends ChangeNotifier {
   bool get isAutoPausedByZeroPower =>
       _sessionState == RideSessionState.riding && _currentPowerW <= 0;
 
+  RideControlMode _resolveInitialControlMode(RideControlMode? requested) {
+    if (_activeWorkout != null) {
+      if (requested == RideControlMode.routeSimulation &&
+          _activeRoute != null) {
+        return RideControlMode.routeSimulation;
+      }
+      if (requested == RideControlMode.ergManual) {
+        return RideControlMode.ergManual;
+      }
+      return RideControlMode.ergWorkout;
+    }
+    if (_activeRoute != null) {
+      if (requested == RideControlMode.ergManual) {
+        return RideControlMode.ergManual;
+      }
+      return RideControlMode.routeSimulation;
+    }
+    if (requested == RideControlMode.ergManual || _bleManager.ergEnabled) {
+      return RideControlMode.ergManual;
+    }
+    return RideControlMode.free;
+  }
+
+  /// Switches the trainer resistance control mode cleanly mid-ride without
+  /// ever letting slope simulation overwrite ERG (or vice-versa).
+  void setRideControlMode(RideControlMode mode) {
+    if (mode == RideControlMode.routeSimulation && _activeRoute == null) return;
+    if (mode == RideControlMode.ergWorkout && _activeWorkout == null) return;
+    if (_controlMode == mode) return;
+
+    _controlMode = mode;
+    switch (mode) {
+      case RideControlMode.routeSimulation:
+        _smoothedGradePercent = currentRouteGradePercent;
+        _runBleSync(() {
+          unawaited(_bleManager.setSimulationGrade(_smoothedGradePercent));
+        });
+      case RideControlMode.ergManual:
+        // If switching from SIM while pedaling and target is still default,
+        // keep user's target or seed nicely if needed.
+        _applyManualErgMode(force: true);
+      case RideControlMode.ergWorkout:
+        _syncWorkoutErg(force: true);
+      case RideControlMode.free:
+        _runBleSync(() {
+          unawaited(_bleManager.clearSimulationGrade());
+          if (_bleManager.ergEnabled) {
+            unawaited(_bleManager.setErgEnabled(false));
+          }
+        });
+    }
+    notifyListeners();
+  }
+
+  /// Updates trainer climbing realism (50%, 75%, 100%) on the fly.
+  void setGradeDifficultyScale(double scale) {
+    final clamped = scale.clamp(0.25, 1.0);
+    if ((_gradeDifficultyScale - clamped).abs() < 0.001) return;
+    _gradeDifficultyScale = clamped;
+    if (_controlMode == RideControlMode.routeSimulation &&
+        _sessionState == RideSessionState.riding) {
+      _smoothedGradePercent = currentRouteGradePercent;
+      _runBleSync(() {
+        unawaited(_bleManager.setSimulationGrade(_smoothedGradePercent));
+      });
+    }
+    notifyListeners();
+  }
+
+  /// Adjusts manual ERG target power (in watts) and immediately syncs the trainer.
+  void adjustManualErgPower(int deltaW) {
+    setManualErgTargetPower(_manualErgTargetW + deltaW);
+  }
+
+  /// Sets manual ERG target power in watts.
+  void setManualErgTargetPower(int watts) {
+    final clamped = watts.clamp(30, 1200);
+    _manualErgTargetW = clamped;
+    if (_controlMode == RideControlMode.ergManual) {
+      _applyManualErgMode(force: true);
+    }
+    notifyListeners();
+  }
+
   /// Starts or resumes the ride session and keeps the screen awake.
   void startOrResume() {
     if (_sessionState == RideSessionState.riding) return;
@@ -186,9 +333,21 @@ class PedalandoViewModel extends ChangeNotifier {
       const Duration(seconds: 1),
       (_) => _onSecondTick(),
     );
-    if (_activeWorkout != null) {
-      _syncWorkoutErg(force: true);
+
+    switch (_controlMode) {
+      case RideControlMode.ergWorkout:
+        _syncWorkoutErg(force: true);
+      case RideControlMode.ergManual:
+        _applyManualErgMode(force: true);
+      case RideControlMode.routeSimulation:
+        _smoothedGradePercent = currentRouteGradePercent;
+        _runBleSync(() {
+          unawaited(_bleManager.setSimulationGrade(_smoothedGradePercent));
+        });
+      case RideControlMode.free:
+        break;
     }
+
     notifyListeners();
   }
 
@@ -196,7 +355,9 @@ class PedalandoViewModel extends ChangeNotifier {
   void adjustWorkoutBias(double delta) {
     if (_activeWorkout == null) return;
     _workoutBiasScale = (_workoutBiasScale + delta).clamp(0.70, 1.30);
-    _syncWorkoutErg(force: true);
+    if (_controlMode == RideControlMode.ergWorkout) {
+      _syncWorkoutErg(force: true);
+    }
     notifyListeners();
   }
 
@@ -214,7 +375,9 @@ class PedalandoViewModel extends ChangeNotifier {
       _workoutElapsedSeconds = workout.startSecondOfBlock(nextIndex);
     }
     HapticFeedback.lightImpact();
-    _syncWorkoutErg(force: true);
+    if (_controlMode == RideControlMode.ergWorkout) {
+      _syncWorkoutErg(force: true);
+    }
     notifyListeners();
   }
 
@@ -229,6 +392,13 @@ class PedalandoViewModel extends ChangeNotifier {
   /// Builds a completed [Treino] snapshot from the current session metrics.
   Treino buildTreino() {
     final now = DateTime.now();
+    final String? activityName;
+    if (_activeRoute != null && _activeWorkout != null) {
+      activityName = '${_activeWorkout.name} · ${_activeRoute.name}';
+    } else {
+      activityName = _activeRoute?.name ?? _activeWorkout?.name;
+    }
+
     return Treino(
       id: now.microsecondsSinceEpoch.toString(),
       inicio: _startedAt ?? now,
@@ -244,7 +414,7 @@ class PedalandoViewModel extends ChangeNotifier {
       kcal: _totalKcal,
       kj: _totalKj,
       ergAlvoW: _bleManager.ergEnabled ? _bleManager.ergTargetPowerW : null,
-      atividadeNome: _activeRoute?.name ?? _activeWorkout?.name,
+      atividadeNome: activityName,
     );
   }
 
@@ -257,16 +427,20 @@ class PedalandoViewModel extends ChangeNotifier {
     _workoutElapsedSeconds = 0;
     _lastWorkoutBlockIndex = null;
     _lastWorkoutSentWatts = null;
+    _virtualSpeedMs = 0.0;
     _amostras.clear();
     _tickTimer?.cancel();
     _tickTimer = null;
     _setWakelock(false);
-    if (_activeRoute != null) {
-      unawaited(_bleManager.clearSimulationGrade());
-    }
-    if (_activeWorkout != null && _bleManager.ergEnabled) {
-      unawaited(_bleManager.setErgEnabled(false));
-    }
+    _runBleSync(() {
+      if (_bleManager.gradeSimActive) {
+        unawaited(_bleManager.clearSimulationGrade());
+      }
+      if ((_activeWorkout != null || _controlMode == RideControlMode.ergManual) &&
+          _bleManager.ergEnabled) {
+        unawaited(_bleManager.setErgEnabled(false));
+      }
+    });
 
     _elapsedSeconds = 0;
     _activeSeconds = 0;
@@ -285,12 +459,21 @@ class PedalandoViewModel extends ChangeNotifier {
     notifyListeners();
   }
 
+  void _runBleSync(VoidCallback action) {
+    _syncingControlToBle = true;
+    try {
+      action();
+    } finally {
+      _syncingControlToBle = false;
+    }
+  }
+
   void _onBleStateChanged() {
     // Re-sync instantaneous metrics if disconnected/reconnecting.
     if (!_bleManager.isTrainerConnected && !_bleManager.isSimulatorActive) {
       _currentPowerW = 0;
       _currentCadenceRpm = 0;
-      _currentSpeedKmh = 0;
+      _rawTrainerSpeedKmh = 0;
       _lastRawDistanceMeters = null;
     }
     if (!_bleManager.isHeartRateConnected &&
@@ -298,6 +481,23 @@ class PedalandoViewModel extends ChangeNotifier {
         _bleManager.latestHeartRateData == null) {
       _currentHeartRateBpm = null;
     }
+
+    // Reconcile external ERG changes made from ConectarScreen so the route
+    // loop NEVER fights a user who enabled ERG in Settings!
+    if (!_syncingControlToBle) {
+      if (_bleManager.ergEnabled) {
+        _manualErgTargetW = _bleManager.ergTargetPowerW;
+        if (_controlMode == RideControlMode.routeSimulation ||
+            _controlMode == RideControlMode.free) {
+          _controlMode = RideControlMode.ergManual;
+        }
+      } else if (_controlMode == RideControlMode.ergManual) {
+        _controlMode = _activeRoute != null
+            ? RideControlMode.routeSimulation
+            : RideControlMode.free;
+      }
+    }
+
     notifyListeners();
   }
 
@@ -310,7 +510,7 @@ class PedalandoViewModel extends ChangeNotifier {
       _currentCadenceRpm = data.instantaneousCadenceRpm!;
     }
     if (data.instantaneousSpeedKmh != null) {
-      _currentSpeedKmh = data.instantaneousSpeedKmh!;
+      _rawTrainerSpeedKmh = data.instantaneousSpeedKmh!;
     }
 
     // Auto-start when user starts pedaling from idle!
@@ -318,16 +518,20 @@ class PedalandoViewModel extends ChangeNotifier {
       startOrResume();
     }
 
-    // Integrate monotonic FTMS total distance when provided by the trainer.
-    final rawDist = data.totalDistanceMeters;
-    if (rawDist != null && _sessionState == RideSessionState.riding) {
-      if (_lastRawDistanceMeters != null && rawDist >= _lastRawDistanceMeters!) {
-        final deltaMeters = rawDist - _lastRawDistanceMeters!;
-        if (deltaMeters > 0 && deltaMeters < 500) {
-          _distanceKm += deltaMeters / 1000.0;
+    // Only integrate raw FTMS trainer distance when NOT riding a virtual route
+    // (when a route is active, CyclingPhysics drives virtual speed & distance).
+    if (_activeRoute == null) {
+      final rawDist = data.totalDistanceMeters;
+      if (rawDist != null && _sessionState == RideSessionState.riding) {
+        if (_lastRawDistanceMeters != null &&
+            rawDist >= _lastRawDistanceMeters!) {
+          final deltaMeters = rawDist - _lastRawDistanceMeters!;
+          if (deltaMeters > 0 && deltaMeters < 500) {
+            _distanceKm += deltaMeters / 1000.0;
+          }
         }
+        _lastRawDistanceMeters = rawDist;
       }
-      _lastRawDistanceMeters = rawDist;
     }
 
     notifyListeners();
@@ -343,7 +547,27 @@ class PedalandoViewModel extends ChangeNotifier {
 
     _elapsedSeconds += 1;
 
-    // Pauses (0 W) do not count toward active time or calories.
+    // 1. Virtual Cycling Physics whenever a route map is active.
+    if (_activeRoute != null) {
+      final roadGrade = rawRouteGradePercent;
+      _virtualSpeedMs = CyclingPhysics.stepSpeedMs(
+        currentSpeedMs: _virtualSpeedMs,
+        powerW: _currentPowerW.toDouble(),
+        gradePercent: roadGrade,
+        riderWeightKg: perfil.pesoKg,
+        dtSeconds: 1.0,
+        allowDownhillCoasting: true,
+      );
+      _distanceKm += _virtualSpeedMs / 1000.0;
+
+      final pos = routePosition;
+      if (pos != null && pos.lapNumber > _lastLapNumber) {
+        _lastLapNumber = pos.lapNumber;
+        HapticFeedback.mediumImpact();
+      }
+    }
+
+    // 2. Active effort stats (pauses / downhill coasting at 0 W do not add kcal).
     if (_currentPowerW > 0) {
       _activeSeconds += 1;
 
@@ -368,34 +592,48 @@ class PedalandoViewModel extends ChangeNotifier {
         _cadenceSamplesCount += 1;
       }
 
-      // Fallback distance integration from speed when trainer omits 0x2AD2 distance.
-      if (_lastRawDistanceMeters == null && _currentSpeedKmh > 0) {
-        _distanceKm += _currentSpeedKmh / 3600.0;
+      // Fallback distance integration from speed when riding without a route
+      // and trainer omits 0x2AD2 distance.
+      if (_activeRoute == null &&
+          _lastRawDistanceMeters == null &&
+          _rawTrainerSpeedKmh > 0) {
+        _distanceKm += _rawTrainerSpeedKmh / 3600.0;
       }
 
-      // Advance structured workout timeline only while actively pedaling.
-      if (_activeWorkout != null) {
+      // Advance structured workout timeline while actively pedaling in workout mode.
+      if (_activeWorkout != null &&
+          _controlMode == RideControlMode.ergWorkout) {
         final total = _activeWorkout.totalDurationSeconds;
         if (_workoutElapsedSeconds < total) {
           _workoutElapsedSeconds += 1;
         }
-        _syncWorkoutErg();
       }
     }
 
-    // Send smoothly ramped grade (%) to the smart trainer while simulating a route.
-    if (_activeRoute != null) {
-      final pos = routePosition;
-      if (pos != null && pos.lapNumber > _lastLapNumber) {
-        _lastLapNumber = pos.lapNumber;
-        HapticFeedback.mediumImpact();
-      }
-      final targetGrade = currentRouteGradePercent;
-      _smoothedGradePercent += (targetGrade - _smoothedGradePercent) * 0.45;
-      if ((targetGrade - _smoothedGradePercent).abs() < 0.15) {
-        _smoothedGradePercent = targetGrade;
-      }
-      unawaited(_bleManager.setSimulationGrade(_smoothedGradePercent));
+    // 3. Single conflict-free hardware resistance dispatch.
+    switch (_controlMode) {
+      case RideControlMode.routeSimulation:
+        if (_activeRoute != null) {
+          final targetGrade = currentRouteGradePercent;
+          _smoothedGradePercent += (targetGrade - _smoothedGradePercent) * 0.45;
+          if ((targetGrade - _smoothedGradePercent).abs() < 0.15) {
+            _smoothedGradePercent = targetGrade;
+          }
+          _runBleSync(() {
+            unawaited(_bleManager.setSimulationGrade(_smoothedGradePercent));
+          });
+        }
+      case RideControlMode.ergWorkout:
+        if (_activeWorkout != null) {
+          _syncWorkoutErg();
+        }
+      case RideControlMode.ergManual:
+        if (!_bleManager.ergEnabled ||
+            _bleManager.ergTargetPowerW != _manualErgTargetW) {
+          _applyManualErgMode(force: false);
+        }
+      case RideControlMode.free:
+        break;
     }
 
     final hr = _currentHeartRateBpm;
@@ -415,7 +653,7 @@ class PedalandoViewModel extends ChangeNotifier {
         tSeg: _elapsedSeconds,
         potenciaW: _currentPowerW,
         cadenciaRpm: _currentCadenceRpm,
-        velocidadeKmh: _currentSpeedKmh,
+        velocidadeKmh: currentSpeedKmh,
         distanciaM: _distanceKm * 1000.0,
         fcBpm: _currentHeartRateBpm,
         lat: routePos?.lat,
@@ -454,6 +692,21 @@ class PedalandoViewModel extends ChangeNotifier {
     return '$mm:$ss';
   }
 
+  void _applyManualErgMode({required bool force}) {
+    _runBleSync(() {
+      unawaited(_sendManualErg(_manualErgTargetW, force: force));
+    });
+  }
+
+  Future<void> _sendManualErg(int targetWatts, {required bool force}) async {
+    if (force || _bleManager.ergTargetPowerW != targetWatts) {
+      await _bleManager.setErgTargetPower(targetWatts);
+    }
+    if (!_bleManager.ergEnabled) {
+      await _bleManager.setErgEnabled(true);
+    }
+  }
+
   void _syncWorkoutErg({bool force = false}) {
     final progress = workoutProgress;
     if (progress == null) return;
@@ -477,7 +730,9 @@ class PedalandoViewModel extends ChangeNotifier {
     }
     _lastWorkoutSentWatts = targetW;
 
-    unawaited(_sendWorkoutErg(targetW));
+    _runBleSync(() {
+      unawaited(_sendWorkoutErg(targetW));
+    });
   }
 
   Future<void> _sendWorkoutErg(int targetWatts) async {
@@ -489,16 +744,27 @@ class PedalandoViewModel extends ChangeNotifier {
 
   @override
   void dispose() {
+    _disposed = true;
     _tickTimer?.cancel();
     _bikeSub?.cancel();
     _hrSub?.cancel();
     _bleManager.removeListener(_onBleStateChanged);
     _perfilStore?.removeListener(notifyListeners);
-    if (_activeRoute != null) {
-      unawaited(_bleManager.clearSimulationGrade());
-    }
-    if (_activeWorkout != null && _bleManager.ergEnabled) {
-      unawaited(_bleManager.setErgEnabled(false));
+    final shouldClearSim = _bleManager.gradeSimActive;
+    final shouldReleaseErg =
+        (_activeWorkout != null || _controlMode == RideControlMode.ergManual) &&
+        _bleManager.ergEnabled;
+    if (shouldClearSim || shouldReleaseErg) {
+      // Defer releasing trainer control to a microtask so BleManager does not
+      // call notifyListeners() while Flutter's widget tree is locked in dispose().
+      scheduleMicrotask(() {
+        if (shouldClearSim && _bleManager.gradeSimActive) {
+          unawaited(_bleManager.clearSimulationGrade());
+        }
+        if (shouldReleaseErg && _bleManager.ergEnabled) {
+          unawaited(_bleManager.setErgEnabled(false));
+        }
+      });
     }
     _setWakelock(false);
     super.dispose();

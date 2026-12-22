@@ -12,6 +12,19 @@ import 'package:queimai/core/ble/ble_uuids.dart';
 import 'package:queimai/core/ble/ftms_control.dart';
 import 'package:queimai/core/ble/ftms_parser.dart';
 import 'package:queimai/core/ble/heart_rate_parser.dart';
+import 'package:queimai/core/calc/cycling_physics.dart';
+
+/// Mutually exclusive hardware resistance control mode active on the smart trainer.
+enum TrainerControlMode {
+  /// No resistance override (trainer runs free / default curve).
+  none,
+
+  /// Trainer holds a target power in watts (FTMS 0x05 / ANT+ FE-C 0x31).
+  erg,
+
+  /// Trainer simulates a road gradient in % (FTMS 0x11 / ANT+ FE-C 0x33).
+  simulation,
+}
 
 /// Central sensor manager for Bluetooth LE FTMS smart trainers (0x1826 / 0x2AD2),
 /// BLE Heart Rate monitors (0x180D / 0x2A37), Desktop USB ANT+ sticks
@@ -41,6 +54,7 @@ class BleManager extends ChangeNotifier {
   String? _antStatusMessage;
 
   bool _initialized = false;
+  bool _disposed = false;
   bool _bleSupported = false;
   BluetoothAdapterState _adapterState = BluetoothAdapterState.unknown;
   bool _isScanning = false;
@@ -68,13 +82,12 @@ class BleManager extends ChangeNotifier {
   Completer<FtmsControlResponse>? _pendingControlResponse;
   bool _hasControlGranted = false;
 
-  bool _ergEnabled = false;
+  TrainerControlMode _controlMode = TrainerControlMode.none;
   int _ergTargetPowerW = 150;
   bool _ergBusy = false;
   String? _ergStatusMessage;
   Timer? _ergSendDebounceTimer;
 
-  bool _gradeSimActive = false;
   double _simulatedGradePercent = 0.0;
   double? _lastSentGradePercent;
 
@@ -96,6 +109,7 @@ class BleManager extends ChangeNotifier {
   bool _simulatorActive = false;
   Timer? _simulatorTimer;
   int _simulatorTick = 0;
+  double _simulatorSpeedMs = 0;
   double _simulatorDistanceMeters = 0;
   int _simulatorBasePowerW = 175;
 
@@ -147,12 +161,15 @@ class BleManager extends ChangeNotifier {
       _antActive ||
       (_controlPointChar != null && isTrainerConnected);
 
+  /// Current mutually-exclusive hardware resistance control mode.
+  TrainerControlMode get controlMode => _controlMode;
+
   /// Optional ERG mode (seguir potência alvo) — disabled by default.
-  bool get ergEnabled => _ergEnabled;
+  bool get ergEnabled => _controlMode == TrainerControlMode.erg;
   int get ergTargetPowerW => _ergTargetPowerW;
   bool get ergBusy => _ergBusy;
   String? get ergStatusMessage => _ergStatusMessage;
-  bool get gradeSimActive => _gradeSimActive;
+  bool get gradeSimActive => _controlMode == TrainerControlMode.simulation;
   double get simulatedGradePercent => _simulatedGradePercent;
 
   IndoorBikeData? get latestBikeData => _latestBikeData;
@@ -478,9 +495,12 @@ class BleManager extends ChangeNotifier {
       await _store.saveLastTrainer(id: device.remoteId.str, name: label);
       notifyListeners();
 
-      // Re-apply ERG mode automatically if user had it enabled.
-      if (_ergEnabled && _controlPointChar != null) {
+      // Re-apply active control mode automatically after reconnect.
+      if (ergEnabled && _controlPointChar != null) {
         unawaited(_applyErgTargetToTrainer());
+      } else if (gradeSimActive && _controlPointChar != null) {
+        _lastSentGradePercent = null;
+        unawaited(setSimulationGrade(_simulatedGradePercent));
       }
       return true;
     } catch (e) {
@@ -558,19 +578,22 @@ class BleManager extends ChangeNotifier {
 
   /// Sends a simulated road slope (%) to the connected smart trainer
   /// (BLE FTMS `0x11` or ANT+ FE-C Page `0x33`) or updates the built-in
-  /// simulator's climbing physics. Automatically disables ERG mode.
+  /// simulator's climbing physics. Switches hardware control cleanly to
+  /// [TrainerControlMode.simulation].
   Future<void> setSimulationGrade(double gradePercent) async {
     final clamped = gradePercent.clamp(-10.0, 18.0);
-    _gradeSimActive = true;
+    final switchedMode = _controlMode != TrainerControlMode.simulation;
+    if (switchedMode) {
+      _ergSendDebounceTimer?.cancel();
+      _controlMode = TrainerControlMode.simulation;
+      _ergStatusMessage = null;
+      _lastSentGradePercent = null;
+    }
     _simulatedGradePercent = clamped;
 
-    if (_ergEnabled) {
-      _ergEnabled = false;
-      _ergStatusMessage = null;
-    }
-
     // Avoid redundant radio writes when grade changed by less than 0.1%.
-    if (_lastSentGradePercent != null &&
+    if (!switchedMode &&
+        _lastSentGradePercent != null &&
         (_lastSentGradePercent! - clamped).abs() < 0.1) {
       return;
     }
@@ -606,8 +629,8 @@ class BleManager extends ChangeNotifier {
 
   /// Clears active slope simulation and resets trainer grade back to 0%.
   Future<void> clearSimulationGrade() async {
-    if (!_gradeSimActive) return;
-    _gradeSimActive = false;
+    if (_controlMode != TrainerControlMode.simulation) return;
+    _controlMode = TrainerControlMode.none;
     _simulatedGradePercent = 0.0;
     _lastSentGradePercent = null;
     notifyListeners();
@@ -632,8 +655,15 @@ class BleManager extends ChangeNotifier {
 
   /// Enables or disables optional ERG mode ("seguir potência").
   Future<void> setErgEnabled(bool enabled) async {
-    if (_ergEnabled == enabled) return;
-    _ergEnabled = enabled;
+    if (ergEnabled == enabled) return;
+    _ergSendDebounceTimer?.cancel();
+    if (enabled) {
+      _controlMode = TrainerControlMode.erg;
+      _simulatedGradePercent = 0.0;
+      _lastSentGradePercent = null;
+    } else if (_controlMode == TrainerControlMode.erg) {
+      _controlMode = TrainerControlMode.none;
+    }
     _ergStatusMessage = null;
     notifyListeners();
 
@@ -687,12 +717,12 @@ class BleManager extends ChangeNotifier {
       FtmsControl.maxTargetPowerW,
     );
     if (_ergTargetPowerW == clamped &&
-        (!_ergEnabled || _ergStatusMessage != null)) {
+        (!ergEnabled || _ergStatusMessage != null)) {
       return;
     }
     _ergTargetPowerW = clamped;
 
-    if (_simulatorActive && _ergEnabled) {
+    if (_simulatorActive && ergEnabled) {
       _simulatorBasePowerW = clamped;
       _ergStatusMessage = 'ERG ativo no simulador: $_ergTargetPowerW W';
       notifyListeners();
@@ -701,7 +731,7 @@ class BleManager extends ChangeNotifier {
 
     notifyListeners();
 
-    if (_ergEnabled && _antActive && _antSession != null) {
+    if (ergEnabled && _antActive && _antSession != null) {
       _ergSendDebounceTimer?.cancel();
       _ergSendDebounceTimer = Timer(
         const Duration(milliseconds: 160),
@@ -710,7 +740,7 @@ class BleManager extends ChangeNotifier {
       return;
     }
 
-    if (_ergEnabled && isTrainerConnected && _controlPointChar != null) {
+    if (ergEnabled && isTrainerConnected && _controlPointChar != null) {
       _ergSendDebounceTimer?.cancel();
       _ergSendDebounceTimer = Timer(
         const Duration(milliseconds: 160),
@@ -1080,8 +1110,11 @@ class BleManager extends ChangeNotifier {
         _onParsedHeartRateData(hr);
       });
 
-      if (_ergEnabled) {
+      if (ergEnabled) {
         unawaited(_applyErgTargetToAnt());
+      } else if (gradeSimActive) {
+        _lastSentGradePercent = null;
+        unawaited(setSimulationGrade(_simulatedGradePercent));
       }
 
       notifyListeners();
@@ -1218,12 +1251,18 @@ class BleManager extends ChangeNotifier {
   void startSimulator({int basePowerW = 175}) {
     _lastError = null;
     _simulatorActive = true;
-    _simulatorBasePowerW = _ergEnabled
+    _simulatorBasePowerW = ergEnabled
         ? _ergTargetPowerW
         : basePowerW.clamp(50, 400);
     _simulatorTick = 0;
+    _simulatorSpeedMs = CyclingPhysics.steadyStateSpeedKmh(
+          powerW: _simulatorBasePowerW.toDouble(),
+          gradePercent: gradeSimActive ? _simulatedGradePercent : 0.0,
+          riderWeightKg: 75.0,
+        ) /
+        3.6;
     _simulatorDistanceMeters = 0;
-    if (_ergEnabled) {
+    if (ergEnabled) {
       _ergStatusMessage = 'ERG ativo no simulador: $_ergTargetPowerW W';
     }
 
@@ -1274,7 +1313,7 @@ class BleManager extends ChangeNotifier {
     _simulatorTick += 1;
     final wave = math.sin(_simulatorTick * 0.25);
     final int powerW;
-    if (_ergEnabled) {
+    if (ergEnabled) {
       // Simulate ERG mode holding tightly around target power (±2 W).
       powerW = (_ergTargetPowerW + (wave * 2).round()).clamp(0, 1000);
     } else {
@@ -1283,13 +1322,16 @@ class BleManager extends ChangeNotifier {
           : (_simulatorBasePowerW + (wave * 18).round()).clamp(0, 600);
     }
     final cadenceRpm = powerW == 0 ? 0.0 : (84.0 + wave * 5.0);
-    final baseSpeedKmh = powerW == 0 ? 0.0 : (16.0 + math.sqrt(powerW) * 1.25);
-    // When simulating a route, hills slow speed down and descents speed it up.
-    final gradeFactor = _gradeSimActive
-        ? (1.0 - (_simulatedGradePercent * 0.055)).clamp(0.32, 1.45)
-        : 1.0;
-    final speedKmh = baseSpeedKmh * gradeFactor;
-    _simulatorDistanceMeters += (speedKmh / 3.6);
+    final grade = gradeSimActive ? _simulatedGradePercent : 0.0;
+    _simulatorSpeedMs = CyclingPhysics.stepSpeedMs(
+      currentSpeedMs: _simulatorSpeedMs,
+      powerW: powerW.toDouble(),
+      gradePercent: grade,
+      riderWeightKg: 75.0,
+      dtSeconds: 1.0,
+    );
+    final speedKmh = _simulatorSpeedMs * 3.6;
+    _simulatorDistanceMeters += _simulatorSpeedMs;
 
     final ftmsBytes = FtmsParser.encodeIndoorBikeData(
       speedKmh: speedKmh,
@@ -1305,7 +1347,19 @@ class BleManager extends ChangeNotifier {
   }
 
   @override
+  void notifyListeners() {
+    if (_disposed) return;
+    super.notifyListeners();
+  }
+
+  @override
   void dispose() {
+    _disposed = true;
+    _tickTimerCleanup();
+    super.dispose();
+  }
+
+  void _tickTimerCleanup() {
     _stalenessTimer?.cancel();
     _simulatorTimer?.cancel();
     _trainerReconnectTimer?.cancel();
@@ -1324,6 +1378,5 @@ class BleManager extends ChangeNotifier {
     _antSession?.dispose();
     _bikeDataController.close();
     _hrDataController.close();
-    super.dispose();
   }
 }
