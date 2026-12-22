@@ -1,4 +1,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- OpenStreetMap / CARTO real-world map tiles during live rides -->
+    <uses-permission android:name="android.permission.INTERNET" />
+
     <!-- Bluetooth LE (FTMS smart trainers & Heart Rate monitors) -->
     <uses-feature
         android:name="android.hardware.bluetooth_le"

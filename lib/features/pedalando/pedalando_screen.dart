@@ -12,9 +12,9 @@ import 'package:queimai/features/pedalando/pedalando_view_model.dart';
 import 'package:queimai/features/resumo/resumo_screen.dart';
 import 'package:queimai/widgets/hold_repeat_button.dart';
 import 'package:queimai/widgets/hold_to_confirm_button.dart';
+import 'package:queimai/widgets/live_route_map_view.dart';
 import 'package:queimai/widgets/numero_grande.dart';
 import 'package:queimai/widgets/route_elevation_canvas.dart';
-import 'package:queimai/widgets/route_map_canvas.dart';
 import 'package:queimai/widgets/status_chip.dart';
 import 'package:queimai/widgets/workout_chart_canvas.dart';
 
@@ -343,6 +343,10 @@ class _PedalandoScreenState extends State<PedalandoScreen> {
                         heartRateBpm: _viewModel.currentHeartRateBpm,
                         activeSeconds: _viewModel.activeSeconds,
                         kcal: _viewModel.totalKcal,
+                        mapStyle: _viewModel.mapStyle,
+                        cameraMode: _viewModel.mapCameraMode,
+                        onChangeMapStyle: _viewModel.setMapStyle,
+                        onChangeCameraMode: _viewModel.setMapCameraMode,
                         compact: isCompactHeight,
                       ),
                     ),
@@ -603,6 +607,10 @@ class _PedalandoScreenState extends State<PedalandoScreen> {
                         heartRateBpm: _viewModel.currentHeartRateBpm,
                         activeSeconds: _viewModel.activeSeconds,
                         kcal: _viewModel.totalKcal,
+                        mapStyle: _viewModel.mapStyle,
+                        cameraMode: _viewModel.mapCameraMode,
+                        onChangeMapStyle: _viewModel.setMapStyle,
+                        onChangeCameraMode: _viewModel.setMapCameraMode,
                         compact: isCompactHeight,
                       ),
                     ),
@@ -1454,6 +1462,10 @@ class _PedalandoScreenState extends State<PedalandoScreen> {
                   heartRateBpm: _viewModel.currentHeartRateBpm,
                   activeSeconds: _viewModel.activeSeconds,
                   kcal: _viewModel.totalKcal,
+                  mapStyle: _viewModel.mapStyle,
+                  cameraMode: _viewModel.mapCameraMode,
+                  onChangeMapStyle: _viewModel.setMapStyle,
+                  onChangeCameraMode: _viewModel.setMapCameraMode,
                   compact: false,
                 ),
               ),
@@ -2016,6 +2028,10 @@ class _HeroRouteMapCard extends StatelessWidget {
     required this.heartRateBpm,
     required this.activeSeconds,
     required this.kcal,
+    required this.mapStyle,
+    required this.cameraMode,
+    required this.onChangeMapStyle,
+    required this.onChangeCameraMode,
     required this.compact,
   });
 
@@ -2025,6 +2041,10 @@ class _HeroRouteMapCard extends StatelessWidget {
   final int? heartRateBpm;
   final int activeSeconds;
   final double kcal;
+  final LiveMapStyle mapStyle;
+  final LiveMapCameraMode cameraMode;
+  final ValueChanged<LiveMapStyle> onChangeMapStyle;
+  final ValueChanged<LiveMapCameraMode> onChangeCameraMode;
   final bool compact;
 
   @override
@@ -2049,10 +2069,15 @@ class _HeroRouteMapCard extends StatelessWidget {
             child: Stack(
               children: [
                 Positioned.fill(
-                  child: RouteMapCanvas(
+                  child: LiveRouteMapView(
                     route: route,
                     position: position,
-                    padding: compact ? 16 : 20,
+                    loopRoute: loopRoute,
+                    mapStyle: mapStyle,
+                    cameraMode: cameraMode,
+                    onChangeMapStyle: onChangeMapStyle,
+                    onChangeCameraMode: onChangeCameraMode,
+                    compact: compact,
                   ),
                 ),
                 Positioned(

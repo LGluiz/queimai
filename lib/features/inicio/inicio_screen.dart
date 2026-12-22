@@ -21,7 +21,7 @@ import 'package:queimai/features/historico/historico_screen.dart';
 import 'package:queimai/features/pedalando/pedalando_screen.dart';
 import 'package:queimai/features/perfil/perfil_screen.dart';
 import 'package:queimai/features/resumo/resumo_screen.dart';
-import 'package:queimai/widgets/route_map_canvas.dart';
+import 'package:queimai/widgets/route_map_preview.dart';
 import 'package:queimai/widgets/status_chip.dart';
 import 'package:queimai/widgets/workout_chart_canvas.dart';
 
@@ -1037,7 +1037,12 @@ class _ForYouRouteCard extends StatelessWidget {
                 child: Stack(
                   children: [
                     Positioned.fill(
-                      child: RouteMapCanvas(route: route, position: route.positionAt(0), padding: 12, showMarkers: false, showGrid: true),
+                      child: RouteMapPreview(
+                        route: route,
+                        padding: 12,
+                        showMarkers: false,
+                        strokeWidth: 3.0,
+                      ),
                     ),
                     Positioned(
                       right: 8,

@@ -13,7 +13,7 @@ import 'package:queimai/features/pedalando/pedalando_screen.dart';
 import 'package:queimai/features/pedalando/pedalando_view_model.dart';
 import 'package:queimai/features/perfil/perfil_screen.dart';
 import 'package:queimai/widgets/route_elevation_canvas.dart';
-import 'package:queimai/widgets/route_map_canvas.dart';
+import 'package:queimai/widgets/route_map_preview.dart';
 import 'package:queimai/widgets/status_chip.dart';
 import 'package:queimai/widgets/workout_chart_canvas.dart';
 
@@ -985,15 +985,18 @@ class _RouteAccordionCard extends StatelessWidget {
                         Container(
                           height: 164,
                           width: double.infinity,
+                          clipBehavior: Clip.antiAlias,
                           decoration: BoxDecoration(
                             color: QueimaiTheme.background,
                             borderRadius: BorderRadius.circular(14),
                             border: Border.all(color: QueimaiTheme.border),
                           ),
-                          child: RouteMapCanvas(
+                          child: RouteMapPreview(
                             route: route,
-                            position: previewPos,
-                            padding: 18,
+                            padding: 20,
+                            showMarkers: true,
+                            strokeWidth: 4.0,
+                            showAttribution: true,
                           ),
                         ),
                         const SizedBox(height: 8),
@@ -1443,15 +1446,18 @@ class _RouteDetailPanel extends StatelessWidget {
             Container(
               height: mapHeight,
               width: double.infinity,
+              clipBehavior: Clip.antiAlias,
               decoration: BoxDecoration(
                 color: QueimaiTheme.background,
                 borderRadius: BorderRadius.circular(14),
                 border: Border.all(color: QueimaiTheme.border),
               ),
-              child: RouteMapCanvas(
+              child: RouteMapPreview(
                 route: route,
-                position: previewPos,
-                padding: 20,
+                padding: 22,
+                showMarkers: true,
+                strokeWidth: 4.2,
+                showAttribution: true,
               ),
             ),
             const SizedBox(height: 10),
@@ -1626,17 +1632,17 @@ class _MiniRouteThumb extends StatelessWidget {
     return Container(
       width: 48,
       height: 44,
+      clipBehavior: Clip.antiAlias,
       decoration: BoxDecoration(
         color: QueimaiTheme.background,
         borderRadius: BorderRadius.circular(10),
         border: Border.all(color: QueimaiTheme.border),
       ),
-      child: RouteMapCanvas(
+      child: RouteMapPreview(
         route: route,
-        position: route.positionAt(0),
         padding: 6,
         showMarkers: false,
-        showGrid: false,
+        strokeWidth: 2.4,
       ),
     );
   }
@@ -2483,19 +2489,19 @@ class _RouteMiniPreviewCard extends StatelessWidget {
               ),
               const SizedBox(height: 6),
               Container(
-                height: 48,
+                height: 64,
                 width: double.infinity,
+                clipBehavior: Clip.antiAlias,
                 decoration: BoxDecoration(
                   color: QueimaiTheme.background,
                   borderRadius: BorderRadius.circular(8),
                   border: Border.all(color: QueimaiTheme.border),
                 ),
-                child: RouteMapCanvas(
+                child: RouteMapPreview(
                   route: route,
-                  position: route.positionAt(0),
-                  padding: 8,
+                  padding: 10,
                   showMarkers: false,
-                  showGrid: false,
+                  strokeWidth: 2.8,
                 ),
               ),
             ],

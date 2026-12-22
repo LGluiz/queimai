@@ -13,6 +13,7 @@ import 'package:queimai/core/models/route_track.dart';
 import 'package:queimai/core/models/treino.dart';
 import 'package:queimai/core/models/workout_plan.dart';
 import 'package:queimai/core/storage/perfil_store.dart';
+import 'package:queimai/widgets/live_route_map_view.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 
 enum RideSessionState {
@@ -106,6 +107,9 @@ class PedalandoViewModel extends ChangeNotifier {
   late int _manualErgTargetW;
   bool _syncingControlToBle = false;
 
+  LiveMapStyle _mapStyle = LiveMapStyle.darkStreets;
+  LiveMapCameraMode _mapCameraMode = LiveMapCameraMode.fitRoute;
+
   double _smoothedGradePercent = 0.0;
   int _lastLapNumber = 1;
   int _workoutElapsedSeconds = 0;
@@ -161,6 +165,20 @@ class PedalandoViewModel extends ChangeNotifier {
   double get gradeDifficultyScale => _gradeDifficultyScale;
   bool get loopRoute => _loopRoute;
   double get workoutBiasScale => _workoutBiasScale;
+  LiveMapStyle get mapStyle => _mapStyle;
+  LiveMapCameraMode get mapCameraMode => _mapCameraMode;
+
+  void setMapStyle(LiveMapStyle style) {
+    if (_mapStyle == style) return;
+    _mapStyle = style;
+    notifyListeners();
+  }
+
+  void setMapCameraMode(LiveMapCameraMode mode) {
+    if (_mapCameraMode == mode) return;
+    _mapCameraMode = mode;
+    notifyListeners();
+  }
 
   RoutePosition? get routePosition =>
       _activeRoute?.positionAt(_distanceKm * 1000.0, loop: _loopRoute);

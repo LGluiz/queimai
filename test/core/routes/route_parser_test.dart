@@ -54,16 +54,35 @@ void main() {
       expect(lap2.distanceM, closeTo(50.0, 0.01));
     });
 
-    test('SampleRoutes includes Serra 6 km, Pista Oval 2 km, and Serra Longa 25 km',
+    test(
+        'SampleRoutes includes Serra 6 km, Volta do Fórum SSP, Pista Oval 2 km, and Serra Longa 25 km',
         () {
       final routes = SampleRoutes.all();
-      expect(routes, hasLength(3));
+      expect(routes, hasLength(4));
       expect(routes[0].totalDistanceKm, closeTo(6.0, 0.1));
-      expect(routes[1].name, contains('Oval'));
-      expect(routes[1].totalDistanceKm, closeTo(2.0, 0.1));
-      expect(routes[1].maxGradePercent, 0);
-      expect(routes[2].totalDistanceKm, closeTo(25.0, 0.1));
-      expect(routes[2].elevationGainM, greaterThan(300));
+
+      final forum = routes[1];
+      expect(forum.id, 'volta_forum_ssp');
+      expect(forum.name, contains('Volta do Fórum'));
+      expect(forum.name, contains('São Sebastião do Paraíso'));
+      expect(forum.totalDistanceKm, closeTo(2.56, 0.05));
+      expect(forum.hasElevationData, isTrue);
+      expect(forum.elevationGainM, closeTo(10.8, 1.5));
+      // Verify abrupt GPX spikes (-7.5%..+7.7%) were smoothly filtered out
+      expect(forum.maxGradePercent, lessThan(2.0));
+      for (final p in forum.points) {
+        expect(p.gradePercent.abs(), lessThan(2.0));
+      }
+      // Verify seamless loop closure for circuit laps
+      expect(forum.points.first.lat, forum.points.last.lat);
+      expect(forum.points.first.lon, forum.points.last.lon);
+      expect(forum.points.first.elevationM, forum.points.last.elevationM);
+
+      expect(routes[2].name, contains('Oval'));
+      expect(routes[2].totalDistanceKm, closeTo(2.0, 0.1));
+      expect(routes[2].maxGradePercent, 0);
+      expect(routes[3].totalDistanceKm, closeTo(25.0, 0.1));
+      expect(routes[3].elevationGainM, greaterThan(300));
     });
 
     test('parses sample Copasa_Placa_Copasa.gpx and .fit when present', () {
@@ -160,10 +179,34 @@ void main() {
     await tester.tap(simRouteBtn);
     await tester.pumpAndSettle();
 
-    // Page 1: Route map with compact metrics & progress
+    // Page 1: Real street map (flutter_map) starts in full-circuit view (fitRoute)
     expect(find.text('Mapa da rota'), findsOneWidget);
     expect(find.text('Dados'), findsOneWidget);
     expect(find.text('INCLIN.'), findsOneWidget);
+    expect(find.text('Mapa escuro'), findsOneWidget);
+    expect(find.text('Seguir'), findsOneWidget);
+
+    // Toggle camera mode: Fit Route -> Follow Rider (Seguir -> Circuito) and back
+    await tester.tap(find.text('Seguir'));
+    await tester.pumpAndSettle();
+    expect(find.text('Circuito'), findsOneWidget);
+
+    await tester.tap(find.text('Circuito'));
+    await tester.pumpAndSettle();
+    expect(find.text('Seguir'), findsOneWidget);
+
+    // Cycle map style: Mapa escuro -> Ruas OSM -> Traçado -> Mapa escuro
+    await tester.tap(find.text('Mapa escuro'));
+    await tester.pumpAndSettle();
+    expect(find.text('Ruas OSM'), findsOneWidget);
+
+    await tester.tap(find.text('Ruas OSM'));
+    await tester.pumpAndSettle();
+    expect(find.text('Traçado'), findsOneWidget);
+
+    await tester.tap(find.text('Traçado'));
+    await tester.pumpAndSettle();
+    expect(find.text('Mapa escuro'), findsOneWidget);
 
     // Switch to Page 2 (Dados completos) via switcher pill
     await tester.tap(find.text('Dados'));
