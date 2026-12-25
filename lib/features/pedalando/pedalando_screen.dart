@@ -333,7 +333,6 @@ class _PedalandoScreenState extends State<PedalandoScreen> {
           children: [
             Positioned.fill(
               child: LiveRouteMapView(
-                key: ValueKey('fullscreen_map_${_viewModel.mapResetGeneration}'),
                 route: route,
                 position: pos,
                 loopRoute: _viewModel.loopRoute,
@@ -580,7 +579,6 @@ class _PedalandoScreenState extends State<PedalandoScreen> {
                         onChangeMapStyle: _viewModel.setMapStyle,
                         onChangeCameraMode: _viewModel.setMapCameraMode,
                         onExpandMap: _viewModel.toggleMapExpanded,
-                        mapResetGeneration: _viewModel.mapResetGeneration,
                         compact: isCompactHeight,
                       ),
                     ),
@@ -857,7 +855,6 @@ class _PedalandoScreenState extends State<PedalandoScreen> {
                         onChangeMapStyle: _viewModel.setMapStyle,
                         onChangeCameraMode: _viewModel.setMapCameraMode,
                         onExpandMap: _viewModel.toggleMapExpanded,
-                        mapResetGeneration: _viewModel.mapResetGeneration,
                         compact: isCompactHeight,
                       ),
                     ),
@@ -1727,7 +1724,6 @@ class _PedalandoScreenState extends State<PedalandoScreen> {
                   onChangeMapStyle: _viewModel.setMapStyle,
                   onChangeCameraMode: _viewModel.setMapCameraMode,
                   onExpandMap: _viewModel.toggleMapExpanded,
-                  mapResetGeneration: _viewModel.mapResetGeneration,
                   compact: false,
                 ),
               ),
@@ -2320,7 +2316,6 @@ class _HeroRouteMapCard extends StatelessWidget {
     required this.onChangeMapStyle,
     required this.onChangeCameraMode,
     this.onExpandMap,
-    this.mapResetGeneration = 0,
     required this.compact,
   });
 
@@ -2335,7 +2330,6 @@ class _HeroRouteMapCard extends StatelessWidget {
   final ValueChanged<LiveMapStyle> onChangeMapStyle;
   final ValueChanged<LiveMapCameraMode> onChangeCameraMode;
   final VoidCallback? onExpandMap;
-  final int mapResetGeneration;
   final bool compact;
 
   @override
@@ -2361,7 +2355,6 @@ class _HeroRouteMapCard extends StatelessWidget {
               children: [
                 Positioned.fill(
                   child: LiveRouteMapView(
-                    key: ValueKey('card_map_$mapResetGeneration'),
                     route: route,
                     position: position,
                     loopRoute: loopRoute,
