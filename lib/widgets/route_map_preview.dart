@@ -4,30 +4,29 @@ import 'package:latlong2/latlong.dart' hide Path;
 import 'package:queimai/core/models/route_track.dart';
 import 'package:queimai/core/theme/queimai_theme.dart';
 
-/// Shared clean, label-free map tile configuration (zero street names, zero
-/// POI clutter, native dark-navy & light road contours across 4 subdomains).
+/// Shared OpenStreetMap tile configuration & dark-navy GPU color filter used
+/// across both live rides ([LiveRouteMapView]) and static route cards
+/// ([RouteMapPreview]) — zero API keys, instant dark/light rendering.
 abstract final class QueimaiMapTiles {
-  /// Dark midnight cockpit palette (`#0E1117` land, `#283349` local streets,
-  /// `#394968` highways, `#08101E` water, `#101D1C` parks) with all labels off.
-  static const String darkCleanUrlTemplate =
-      'https://mt{s}.google.com/vt/lyrs=m&x={x}&y={y}&z={z}&apistyle='
-      's.e%3Al%7Cp.v%3Aoff%2C'
-      's.e%3Ag%7Cp.c%3A%23ff0e1117%2C'
-      's.t%3A3%7Cs.e%3Ag.f%7Cp.c%3A%23ff283349%2C'
-      's.t%3A3%7Cs.e%3Ag.s%7Cp.c%3A%23ff161d2b%2C'
-      's.t%3A49%7Cs.e%3Ag.f%7Cp.c%3A%23ff394968%2C'
-      's.t%3A6%7Cs.e%3Ag%7Cp.c%3A%23ff08101e%2C'
-      's.t%3A40%7Cs.e%3Ag%7Cp.c%3A%23ff101d1c';
+  static const String osmUrlTemplate =
+      'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
+  static const String userAgentPackageName = 'app.queimai.cycling';
 
-  /// Crisp minimalist light street map with all labels hidden.
-  static const String lightCleanUrlTemplate =
-      'https://mt{s}.google.com/vt/lyrs=m&x={x}&y={y}&z={z}&apistyle='
-      's.e%3Al%7Cp.v%3Aoff';
+  /// Hue-preserving dark-navy inversion matrix applied to OpenStreetMap tiles
+  /// so streets blend seamlessly with Queimai's dark cockpit UI.
+  static const ColorFilter darkNavyOsmFilter = ColorFilter.matrix(<double>[
+    0.50, -1.24, -0.12, 0, 232,
+    -0.36, -0.37, -0.12, 0, 238,
+    -0.34, -1.20, 0.76, 0, 248,
+    0, 0, 0, 1, 0,
+  ]);
 
-  static const List<String> subdomains = ['0', '1', '2', '3'];
-  static const String userAgentPackageName = 'com.guilla.queimai';
-  static const Color darkBackgroundColor = Color(0xFF0E1117);
-  static const Color lightBackgroundColor = Color(0xFFE5E7EB);
+  static const ColorFilter identityFilter = ColorFilter.matrix(<double>[
+    1, 0, 0, 0, 0,
+    0, 1, 0, 0, 0,
+    0, 0, 1, 0, 0,
+    0, 0, 0, 1, 0,
+  ]);
 }
 
 /// Non-interactive lightweight real-world city mini-map for route cards,
@@ -112,24 +111,25 @@ class RouteMapPreview extends StatelessWidget {
                 ),
                 minZoom: 4.0,
                 maxZoom: 19.0,
-                backgroundColor: QueimaiMapTiles.darkBackgroundColor,
-                backgroundGridOptions: null,
+                backgroundColor: QueimaiTheme.surface,
                 interactionOptions: const InteractionOptions(
                   flags: InteractiveFlag.none,
                 ),
               ),
               children: [
                 if (!_isWidgetTestBinding)
-                  TileLayer(
-                    urlTemplate: QueimaiMapTiles.darkCleanUrlTemplate,
-                    subdomains: QueimaiMapTiles.subdomains,
-                    userAgentPackageName: QueimaiMapTiles.userAgentPackageName,
-                    tileProvider: NetworkTileProvider(silenceExceptions: true),
-                    maxNativeZoom: 19,
-                    keepBuffer: 0,
-                    panBuffer: 0,
-                    evictErrorTileStrategy: EvictErrorTileStrategy.dispose,
-                    errorTileCallback: (_, _, _) {},
+                  ColorFiltered(
+                    colorFilter: QueimaiMapTiles.darkNavyOsmFilter,
+                    child: TileLayer(
+                      urlTemplate: QueimaiMapTiles.osmUrlTemplate,
+                      userAgentPackageName:
+                          QueimaiMapTiles.userAgentPackageName,
+                      maxNativeZoom: 19,
+                      keepBuffer: 0,
+                      panBuffer: 0,
+                      evictErrorTileStrategy: EvictErrorTileStrategy.dispose,
+                      errorTileCallback: (_, _, _) {},
+                    ),
                   ),
                 if (latLngs.length >= 2)
                   PolylineLayer(

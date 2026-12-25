@@ -495,9 +495,8 @@ class _LiveRouteMapViewState extends State<LiveRouteMapView>
         minZoom: 10.0,
         maxZoom: 19.0,
         backgroundColor: isDarkTiles
-            ? QueimaiMapTiles.darkBackgroundColor
-            : QueimaiMapTiles.lightBackgroundColor,
-        backgroundGridOptions: null,
+            ? QueimaiTheme.surface
+            : const Color(0xFFE5E7EB),
         interactionOptions: const InteractionOptions(
           flags: InteractiveFlag.drag |
               InteractiveFlag.pinchZoom |
@@ -512,18 +511,19 @@ class _LiveRouteMapViewState extends State<LiveRouteMapView>
       ),
       children: [
         if (!_isWidgetTestBinding)
-          TileLayer(
-            urlTemplate: isDarkTiles
-                ? QueimaiMapTiles.darkCleanUrlTemplate
-                : QueimaiMapTiles.lightCleanUrlTemplate,
-            subdomains: QueimaiMapTiles.subdomains,
-            userAgentPackageName: QueimaiMapTiles.userAgentPackageName,
-            tileProvider: NetworkTileProvider(silenceExceptions: true),
-            maxNativeZoom: 19,
-            keepBuffer: 2,
-            panBuffer: 1,
-            evictErrorTileStrategy: EvictErrorTileStrategy.dispose,
-            errorTileCallback: (_, _, _) {},
+          ColorFiltered(
+            colorFilter: isDarkTiles
+                ? QueimaiMapTiles.darkNavyOsmFilter
+                : QueimaiMapTiles.identityFilter,
+            child: TileLayer(
+              urlTemplate: QueimaiMapTiles.osmUrlTemplate,
+              userAgentPackageName: QueimaiMapTiles.userAgentPackageName,
+              maxNativeZoom: 19,
+              keepBuffer: 2,
+              panBuffer: 1,
+              evictErrorTileStrategy: EvictErrorTileStrategy.dispose,
+              errorTileCallback: (_, _, _) {},
+            ),
           ),
         // Static base track polyline (never needs to rebuild at 60 FPS)
         if (_routePoints.length >= 2)
