@@ -348,7 +348,7 @@ void main() {
   );
 
   testWidgets(
-    'Fullscreen expanded map displays floating centered telemetry, workout HUD, and ride controls without overflow',
+    'Fullscreen expanded map displays Zwift-style HUD (left stages, center telemetry + load bar, top-right mini-card, left floating menu) without overflow',
     (tester) async {
       tester.view.devicePixelRatio = 2.0;
       addTearDown(tester.view.resetPhysicalSize);
@@ -385,22 +385,26 @@ void main() {
         await tester.pumpAndSettle();
 
         expect(find.byTooltip('Recolher mapa'), findsOneWidget);
-        expect(find.text('POTÊNCIA'), findsOneWidget);
-        expect(find.text('INCLIN.'), findsOneWidget);
-        expect(find.text('CALORIAS'), findsOneWidget);
-        expect(find.text('VELOC.'), findsOneWidget);
-        expect(find.text('CADÊNCIA'), findsOneWidget);
-        expect(find.text('BATIMENTO'), findsOneWidget);
-        expect(find.text('TEMPO'), findsOneWidget);
-        expect(find.text('Altimetria'), findsOneWidget);
+        expect(find.text('KM/H'), findsOneWidget);
+        expect(find.text('KM'), findsOneWidget);
+        expect(find.text('M'), findsOneWidget);
+        expect(find.text('ET'), findsOneWidget);
+        expect(find.text('0 kcal'), findsOneWidget);
+        expect(find.text('Volta 1'), findsOneWidget);
+
+        // Open bottom-left floating controls menu
+        await tester.tap(find.byTooltip('Controles do treino'));
+        await tester.pumpAndSettle();
         expect(find.text('Iniciar treino'), findsOneWidget);
+        expect(find.text('Altimetria'), findsOneWidget);
+        expect(find.text('Sensores e ajustes'), findsOneWidget);
 
         await tester.tap(find.byTooltip('Recolher mapa'));
         await tester.pumpAndSettle();
         expect(find.byTooltip('Expandir mapa'), findsOneWidget);
       }
 
-      // 2. Combined Route + Workout mode in portrait, short landscape & tablet
+      // 2. Combined Route + Workout mode in portrait, short landscape & tablet/desktop
       for (final size in const [
         Size(390 * 2, 844 * 2),
         Size(844 * 2, 390 * 2),
@@ -426,16 +430,19 @@ void main() {
         await tester.pumpAndSettle();
 
         expect(find.byTooltip('Recolher mapa'), findsOneWidget);
-        expect(find.text('POTÊNCIA'), findsOneWidget);
-        expect(find.text('INCLIN.'), findsOneWidget);
-        expect(find.text('CALORIAS'), findsOneWidget);
-        expect(find.text('VELOC.'), findsOneWidget);
-        expect(find.text('CADÊNCIA'), findsOneWidget);
-        expect(find.text('BATIMENTO'), findsOneWidget);
-        expect(find.text('TEMPO'), findsOneWidget);
-        expect(find.text('Treino ERG'), findsOneWidget);
-        expect(find.text('Pular bloco'), findsOneWidget);
+        expect(find.text('KM/H'), findsOneWidget);
+        expect(find.text('0 kcal'), findsOneWidget);
+        expect(find.text('100%'), findsOneWidget);
+        expect(find.text('1/20'), findsOneWidget);
+        expect(find.byTooltip('Pular bloco'), findsOneWidget);
+        expect(find.text('Treino'), findsOneWidget);
+
+        // Open bottom-left floating controls menu
+        await tester.tap(find.byTooltip('Controles do treino'));
+        await tester.pumpAndSettle();
         expect(find.text('Iniciar treino'), findsOneWidget);
+        expect(find.text('Treino ERG'), findsOneWidget);
+        expect(find.text('Altimetria'), findsOneWidget);
 
         await tester.tap(find.byTooltip('Recolher mapa'));
         await tester.pumpAndSettle();

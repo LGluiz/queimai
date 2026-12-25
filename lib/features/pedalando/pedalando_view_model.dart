@@ -110,6 +110,7 @@ class PedalandoViewModel extends ChangeNotifier {
   LiveMapStyle _mapStyle = LiveMapStyle.darkStreets;
   LiveMapCameraMode _mapCameraMode = LiveMapCameraMode.fitRoute;
   bool _isMapExpanded = false;
+  int _mapResetGeneration = 0;
 
   double _smoothedGradePercent = 0.0;
   int _lastLapNumber = 1;
@@ -136,6 +137,8 @@ class PedalandoViewModel extends ChangeNotifier {
   double _totalKj = 0;
   double _totalKcal = 0;
   double _distanceKm = 0;
+  double _elevationGainM = 0;
+  double? _lastElevationM;
 
   int? _lastRawDistanceMeters;
 
@@ -169,6 +172,7 @@ class PedalandoViewModel extends ChangeNotifier {
   LiveMapStyle get mapStyle => _mapStyle;
   LiveMapCameraMode get mapCameraMode => _mapCameraMode;
   bool get isMapExpanded => _isMapExpanded;
+  int get mapResetGeneration => _mapResetGeneration;
 
   void setMapStyle(LiveMapStyle style) {
     if (_mapStyle == style) return;
@@ -185,11 +189,13 @@ class PedalandoViewModel extends ChangeNotifier {
   void setMapExpanded(bool expanded) {
     if (_isMapExpanded == expanded) return;
     _isMapExpanded = expanded;
+    _mapResetGeneration += 1;
     notifyListeners();
   }
 
   void toggleMapExpanded() {
     _isMapExpanded = !_isMapExpanded;
+    _mapResetGeneration += 1;
     notifyListeners();
   }
 
@@ -235,6 +241,7 @@ class PedalandoViewModel extends ChangeNotifier {
   double get totalKj => _totalKj;
   double get totalKcal => _totalKcal;
   double get distanceKm => _distanceKm;
+  double get elevationGainM => _elevationGainM;
 
   int get avgPowerW => _powerSamplesCount == 0
       ? 0
@@ -481,6 +488,8 @@ class PedalandoViewModel extends ChangeNotifier {
     _totalKj = 0;
     _totalKcal = 0;
     _distanceKm = 0;
+    _elevationGainM = 0;
+    _lastElevationM = null;
     _lastRawDistanceMeters = null;
     _powerSamplesSum = 0;
     _powerSamplesCount = 0;
@@ -595,9 +604,21 @@ class PedalandoViewModel extends ChangeNotifier {
       _distanceKm += _virtualSpeedMs / 1000.0;
 
       final pos = routePosition;
-      if (pos != null && pos.lapNumber > _lastLapNumber) {
-        _lastLapNumber = pos.lapNumber;
-        HapticFeedback.mediumImpact();
+      if (pos != null) {
+        if (pos.lapNumber > _lastLapNumber) {
+          _lastLapNumber = pos.lapNumber;
+          HapticFeedback.mediumImpact();
+        }
+        if (_activeRoute.hasElevationData) {
+          final ele = pos.elevationM;
+          if (_lastElevationM != null && ele > _lastElevationM!) {
+            final gain = ele - _lastElevationM!;
+            if (gain < 50.0) {
+              _elevationGainM += gain;
+            }
+          }
+          _lastElevationM = ele;
+        }
       }
     }
 
