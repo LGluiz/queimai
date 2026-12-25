@@ -166,25 +166,26 @@ MINUTES WATTS
     await tester.tap(startWorkoutBtn);
     await tester.pumpAndSettle();
 
-    // Page 1: Structured ERG workout view
-    expect(find.text('Treino (ERG)'), findsOneWidget);
-    expect(find.text('ALVO ERG'), findsOneWidget);
-    expect(find.text('Bloco 1/20'), findsOneWidget);
+    // Fullscreen Zwift-style standalone workout view with giant chart & floating controls
+    expect(find.text('Tiros Z4 (8× 30s / 1m30s)'), findsOneWidget);
+    expect(find.text('KM/H'), findsOneWidget);
+    expect(find.text('1/20'), findsOneWidget);
+    expect(find.text('100%'), findsOneWidget);
 
     // Adjust intensity bias +5% and skip block -> ERG updates automatically
-    await tester.tap(find.text('+5%'));
+    await tester.tap(find.byTooltip('+5%'));
     await tester.pump();
     expect(find.text('105%'), findsOneWidget);
 
-    await tester.tap(find.text('Pular bloco'));
+    await tester.tap(find.byTooltip('Pular bloco'));
     await tester.pump();
-    expect(find.text('Bloco 2/20'), findsOneWidget);
+    expect(find.text('2/20'), findsOneWidget);
     expect(bleManager.ergEnabled, isTrue);
 
-    // Switch to Page 2 (Dados)
-    await tester.tap(find.text('Dados'));
+    // Open floating controls menu
+    await tester.tap(find.byTooltip('Controles do treino'));
     await tester.pumpAndSettle();
-    expect(find.text('CALORIAS QUEIMADAS'), findsOneWidget);
+    expect(find.text('Iniciar treino'), findsOneWidget);
 
     bleManager.stopSimulator();
   });

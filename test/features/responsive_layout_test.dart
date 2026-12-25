@@ -138,7 +138,7 @@ void main() {
         final history = TreinoHistoryStore();
         final perfil = PerfilStore();
 
-        // 1. Route simulation mode
+        // 1. Route simulation mode (always fullscreen map + Zwift HUD)
         await tester.pumpWidget(
           MaterialApp(
             theme: QueimaiTheme.dark(),
@@ -153,19 +153,12 @@ void main() {
         );
         await tester.pumpAndSettle();
         expect(find.text('Circuito Serra (6 km)'), findsOneWidget);
-        expect(find.text('Iniciar treino'), findsOneWidget);
+        expect(find.text('KM/H'), findsOneWidget);
+        expect(find.text('RPM'), findsOneWidget);
+        expect(find.text('TSS'), findsOneWidget);
+        expect(find.byTooltip('Controles do treino'), findsOneWidget);
 
-        // Landscape/tablet shows side-by-side cockpit (no Mapa/Dados tab switcher needed)
-        final isLandscape = size.width > size.height;
-        if (isLandscape) {
-          expect(find.text('CALORIAS QUEIMADAS'), findsOneWidget);
-          expect(find.text('Mapa da rota'), findsNothing);
-        } else {
-          expect(find.text('Mapa da rota'), findsOneWidget);
-          expect(find.text('CADÊNCIA'), findsOneWidget);
-        }
-
-        // 2. ERG Workout mode
+        // 2. Standalone ERG Workout mode (giant centered workout chart + floating HUD)
         await tester.pumpWidget(
           MaterialApp(
             theme: QueimaiTheme.dark(),
@@ -180,9 +173,10 @@ void main() {
         );
         await tester.pumpAndSettle();
         expect(find.text('Tiros Z4 (8× 30s / 1m30s)'), findsOneWidget);
-        expect(find.text('Pular bloco'), findsOneWidget);
+        expect(find.byTooltip('Pular bloco'), findsOneWidget);
+        expect(find.byTooltip('Controles do treino'), findsOneWidget);
 
-        // 3. Free ride mode
+        // 3. Free ride mode (fullscreen dark ambient canvas + floating HUD)
         await tester.pumpWidget(
           MaterialApp(
             theme: QueimaiTheme.dark(),
@@ -195,9 +189,10 @@ void main() {
           ),
         );
         await tester.pumpAndSettle();
-        expect(find.text('Pedalando'), findsOneWidget);
-        expect(find.text('POTÊNCIA'), findsOneWidget);
-        expect(find.text('CALORIAS QUEIMADAS'), findsOneWidget);
+        expect(find.text('KM/H'), findsOneWidget);
+        expect(find.text('RPM'), findsOneWidget);
+        expect(find.text('TSS'), findsOneWidget);
+        expect(find.byTooltip('Controles do treino'), findsOneWidget);
 
         ble.dispose();
         history.dispose();

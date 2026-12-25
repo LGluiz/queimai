@@ -196,7 +196,7 @@ void main() {
 
       expect(find.text('Força Z4 Cadência'), findsOneWidget);
       // Skip block 1 (Z2) -> block 2 (Z4) has 90 rpm target!
-      await tester.tap(find.text('Pular bloco'));
+      await tester.tap(find.byTooltip('Pular bloco'));
       await tester.pumpAndSettle();
 
       expect(find.textContaining('90 rpm'), findsOneWidget);

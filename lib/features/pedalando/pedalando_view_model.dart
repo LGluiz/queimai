@@ -109,8 +109,6 @@ class PedalandoViewModel extends ChangeNotifier {
 
   LiveMapStyle _mapStyle = LiveMapStyle.darkStreets;
   LiveMapCameraMode _mapCameraMode = LiveMapCameraMode.fitRoute;
-  bool _isMapExpanded = false;
-  int _mapResetGeneration = 0;
 
   double _smoothedGradePercent = 0.0;
   int _lastLapNumber = 1;
@@ -171,8 +169,6 @@ class PedalandoViewModel extends ChangeNotifier {
   double get workoutBiasScale => _workoutBiasScale;
   LiveMapStyle get mapStyle => _mapStyle;
   LiveMapCameraMode get mapCameraMode => _mapCameraMode;
-  bool get isMapExpanded => _isMapExpanded;
-  int get mapResetGeneration => _mapResetGeneration;
 
   void setMapStyle(LiveMapStyle style) {
     if (_mapStyle == style) return;
@@ -183,19 +179,6 @@ class PedalandoViewModel extends ChangeNotifier {
   void setMapCameraMode(LiveMapCameraMode mode) {
     if (_mapCameraMode == mode) return;
     _mapCameraMode = mode;
-    notifyListeners();
-  }
-
-  void setMapExpanded(bool expanded) {
-    if (_isMapExpanded == expanded) return;
-    _isMapExpanded = expanded;
-    _mapResetGeneration += 1;
-    notifyListeners();
-  }
-
-  void toggleMapExpanded() {
-    _isMapExpanded = !_isMapExpanded;
-    _mapResetGeneration += 1;
     notifyListeners();
   }
 
@@ -377,10 +360,18 @@ class PedalandoViewModel extends ChangeNotifier {
   /// Starts or resumes the ride session and keeps the screen awake.
   void startOrResume() {
     if (_sessionState == RideSessionState.riding) return;
+    final isInitialStart = _sessionState == RideSessionState.idle;
     _startedAt ??= DateTime.now();
     _sessionState = RideSessionState.riding;
     _lastRawDistanceMeters = null;
     _setWakelock(true);
+
+    // Smoothly zoom from circuit overview into follow mode when starting a ride.
+    if (isInitialStart &&
+        _activeRoute != null &&
+        _mapCameraMode == LiveMapCameraMode.fitRoute) {
+      _mapCameraMode = LiveMapCameraMode.followRider;
+    }
 
     _tickTimer ??= Timer.periodic(
       const Duration(seconds: 1),
@@ -475,6 +466,7 @@ class PedalandoViewModel extends ChangeNotifier {
   void resetSession() {
     _sessionState = RideSessionState.idle;
     _startedAt = null;
+    _mapCameraMode = LiveMapCameraMode.fitRoute;
     _smoothedGradePercent = 0.0;
     _lastLapNumber = 1;
     _workoutElapsedSeconds = 0;

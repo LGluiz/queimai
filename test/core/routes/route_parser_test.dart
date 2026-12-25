@@ -179,10 +179,11 @@ void main() {
     await tester.tap(simRouteBtn);
     await tester.pumpAndSettle();
 
-    // Page 1: Real street map (flutter_map) starts in full-circuit view (fitRoute)
-    expect(find.text('Mapa da rota'), findsOneWidget);
-    expect(find.text('Dados'), findsOneWidget);
-    expect(find.text('INCLIN.'), findsOneWidget);
+    // Route opens directly in fullscreen map + Zwift HUD (starts in full-circuit view)
+    expect(find.text('KM/H'), findsOneWidget);
+    expect(find.text('RPM'), findsOneWidget);
+    expect(find.text('TSS'), findsOneWidget);
+    expect(find.text('Altimetria'), findsOneWidget);
     expect(find.text('Mapa escuro'), findsOneWidget);
     expect(find.text('Seguir'), findsOneWidget);
 
@@ -208,11 +209,10 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Mapa escuro'), findsOneWidget);
 
-    // Switch to Page 2 (Dados completos) via switcher pill
-    await tester.tap(find.text('Dados'));
+    // Floating controls menu opens Start / Altimetria / Settings cleanly
+    await tester.tap(find.byTooltip('Controles do treino'));
     await tester.pumpAndSettle();
-
-    expect(find.text('CALORIAS QUEIMADAS'), findsOneWidget);
+    expect(find.text('Iniciar treino'), findsOneWidget);
 
     bleManager.stopSimulator();
   });

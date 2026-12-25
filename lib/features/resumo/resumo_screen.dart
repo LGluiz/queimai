@@ -8,12 +8,7 @@ import 'package:queimai/widgets/treino_share_card.dart';
 /// Dedicated workout summary screen shown right after finishing a ride or
 /// when inspecting a past workout from history.
 class ResumoScreen extends StatefulWidget {
-  const ResumoScreen({
-    super.key,
-    required this.treino,
-    required this.historyStore,
-    this.fromHistory = false,
-  });
+  const ResumoScreen({super.key, required this.treino, required this.historyStore, this.fromHistory = false});
 
   final Treino treino;
   final TreinoHistoryStore historyStore;
@@ -45,10 +40,7 @@ class _ResumoScreenState extends State<ResumoScreen> {
     if (box != null && box.hasSize) {
       origin = box.localToGlobal(Offset.zero) & box.size;
     }
-    await _viewModel.shareCard(
-      cardKey: _shareCardKey,
-      shareOrigin: origin,
-    );
+    await _viewModel.shareCard(cardKey: _shareCardKey, shareOrigin: origin);
   }
 
   String? get _fitFileName {
@@ -68,38 +60,20 @@ class _ResumoScreenState extends State<ResumoScreen> {
             borderRadius: BorderRadius.circular(20),
             side: const BorderSide(color: QueimaiTheme.border),
           ),
-          icon: const Icon(
-            Icons.delete_outline_rounded,
-            color: QueimaiTheme.danger,
-            size: 32,
-          ),
-          title: const Text(
-            'Excluir treino?',
-            style: TextStyle(fontWeight: FontWeight.w800),
-          ),
+          icon: const Icon(Icons.delete_outline_rounded, color: QueimaiTheme.danger, size: 32),
+          title: const Text('Excluir treino?', style: TextStyle(fontWeight: FontWeight.w800)),
           content: Text(
             'Deseja realmente excluir este treino?\n\n'
             '${Treino.formatDateShort(widget.treino.fim)} · ${widget.treino.kcal.round()} kcal · ${Treino.formatDuration(widget.treino.duracaoAtivaSeg)}',
             textAlign: TextAlign.center,
-            style: const TextStyle(
-              color: QueimaiTheme.textSecondary,
-              fontSize: 13,
-              height: 1.4,
-            ),
+            style: const TextStyle(color: QueimaiTheme.textSecondary, fontSize: 13, height: 1.4),
           ),
           actionsAlignment: MainAxisAlignment.end,
           actions: [
-            TextButton(
-              onPressed: () => Navigator.of(dialogContext).pop(false),
-              child: const Text('Cancelar'),
-            ),
+            TextButton(onPressed: () => Navigator.of(dialogContext).pop(false), child: const Text('Cancelar')),
             FilledButton(
               onPressed: () => Navigator.of(dialogContext).pop(true),
-              style: FilledButton.styleFrom(
-                backgroundColor: QueimaiTheme.danger,
-                foregroundColor: Colors.white,
-                minimumSize: const Size(0, 42),
-              ),
+              style: FilledButton.styleFrom(backgroundColor: QueimaiTheme.danger, foregroundColor: Colors.white, minimumSize: const Size(0, 42)),
               child: const Text('Excluir'),
             ),
           ],
@@ -123,12 +97,13 @@ class _ResumoScreenState extends State<ResumoScreen> {
           style: const TextStyle(fontWeight: FontWeight.w800),
         ),
         actions: [
-          if (widget.fromHistory)
-            IconButton(
-              tooltip: 'Excluir do histórico',
-              onPressed: () => _handleDelete(context),
-              icon: const Icon(Icons.delete_outline_rounded),
-            ),
+          IconButton(
+            tooltip: widget.fromHistory
+                ? 'Excluir do histórico'
+                : 'Descartar treino',
+            onPressed: () => _handleDelete(context),
+            icon: const Icon(Icons.delete_outline_rounded),
+          ),
         ],
       ),
       body: ListenableBuilder(
@@ -143,22 +118,12 @@ class _ResumoScreenState extends State<ResumoScreen> {
                   if (!widget.fromHistory) ...[
                     Row(
                       children: [
-                        const Icon(
-                          Icons.check_circle_rounded,
-                          color: QueimaiTheme.success,
-                          size: 20,
-                        ),
+                        const Icon(Icons.check_circle_rounded, color: QueimaiTheme.success, size: 20),
                         const SizedBox(width: 8),
                         Expanded(
                           child: Text(
-                            _fitFileName != null
-                                ? 'Treino e arquivo $_fitFileName salvos no aparelho.'
-                                : 'Treino salvo automaticamente no seu histórico local.',
-                            style: const TextStyle(
-                              color: QueimaiTheme.success,
-                              fontSize: 13,
-                              fontWeight: FontWeight.w600,
-                            ),
+                            _fitFileName != null ? 'Treino e arquivo $_fitFileName salvos no aparelho.' : 'Treino salvo automaticamente no seu histórico local.',
+                            style: const TextStyle(color: QueimaiTheme.success, fontSize: 13, fontWeight: FontWeight.w600),
                           ),
                         ),
                       ],
@@ -167,22 +132,14 @@ class _ResumoScreenState extends State<ResumoScreen> {
                   ] else if (_fitFileName != null) ...[
                     Row(
                       children: [
-                        const Icon(
-                          Icons.insert_drive_file_rounded,
-                          color: QueimaiTheme.primarySoft,
-                          size: 18,
-                        ),
+                        const Icon(Icons.insert_drive_file_rounded, color: QueimaiTheme.primarySoft, size: 18),
                         const SizedBox(width: 8),
                         Expanded(
                           child: Text(
                             'Arquivo salvo: $_fitFileName',
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              color: QueimaiTheme.textSecondary,
-                              fontSize: 12,
-                              fontWeight: FontWeight.w600,
-                            ),
+                            style: const TextStyle(color: QueimaiTheme.textSecondary, fontSize: 12, fontWeight: FontWeight.w600),
                           ),
                         ),
                       ],
@@ -196,72 +153,35 @@ class _ResumoScreenState extends State<ResumoScreen> {
                   const SizedBox(height: 20),
                   Builder(
                     builder: (buttonContext) => FilledButton.icon(
-                      onPressed: _viewModel.isSharing
-                          ? null
-                          : () => _handleShare(buttonContext),
+                      onPressed: _viewModel.isSharing ? null : () => _handleShare(buttonContext),
                       style: FilledButton.styleFrom(
                         minimumSize: const Size(double.infinity, 58),
-                        textStyle: const TextStyle(
-                          fontSize: 17,
-                          fontWeight: FontWeight.w800,
-                        ),
+                        textStyle: const TextStyle(fontSize: 17, fontWeight: FontWeight.w800),
                       ),
-                      icon: _viewModel.isSharing
-                          ? const SizedBox(
-                              width: 20,
-                              height: 20,
-                              child: CircularProgressIndicator(
-                                strokeWidth: 2,
-                                color: Colors.white,
-                              ),
-                            )
-                          : const Icon(Icons.ios_share_rounded),
-                      label: Text(
-                        _viewModel.isSharing
-                            ? 'Preparando card...'
-                            : 'Compartilhar para postar',
-                      ),
+                      icon: _viewModel.isSharing ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white)) : const Icon(Icons.ios_share_rounded),
+                      label: Text(_viewModel.isSharing ? 'Preparando card...' : 'Compartilhar para postar'),
                     ),
                   ),
                   const SizedBox(height: 10),
                   OutlinedButton.icon(
-                    onPressed: _viewModel.isSharing
-                        ? null
-                        : _viewModel.saveFitToDevice,
+                    onPressed: _viewModel.isSharing ? null : _viewModel.saveFitToDevice,
                     style: OutlinedButton.styleFrom(
                       minimumSize: const Size(double.infinity, 50),
-                      side: BorderSide(
-                        color: QueimaiTheme.primary.withValues(alpha: 0.65),
-                      ),
+                      side: BorderSide(color: QueimaiTheme.primary.withValues(alpha: 0.65)),
                     ),
-                    icon: const Icon(
-                      Icons.download_rounded,
-                      color: QueimaiTheme.primary,
-                    ),
-                    label: Text(
-                      _viewModel.isDesktop
-                          ? 'Salvar .FIT em Downloads'
-                          : 'Salvar .FIT no dispositivo',
-                    ),
+                    icon: const Icon(Icons.download_rounded, color: QueimaiTheme.primary),
+                    label: Text(_viewModel.isDesktop ? 'Salvar .FIT em Downloads' : 'Salvar .FIT no dispositivo'),
                   ),
                   const SizedBox(height: 10),
                   Row(
                     children: [
                       Expanded(
-                        child: OutlinedButton.icon(
-                          onPressed: _viewModel.copyText,
-                          icon: const Icon(Icons.copy_rounded, size: 18),
-                          label: const Text('Copiar texto'),
-                        ),
+                        child: OutlinedButton.icon(onPressed: _viewModel.copyText, icon: const Icon(Icons.copy_rounded, size: 18), label: const Text('Copiar texto')),
                       ),
                       if (!widget.fromHistory) ...[
                         const SizedBox(width: 10),
                         Expanded(
-                          child: OutlinedButton.icon(
-                            onPressed: () => Navigator.of(context).pop(),
-                            icon: const Icon(Icons.home_rounded, size: 18),
-                            label: const Text('Início'),
-                          ),
+                          child: OutlinedButton.icon(onPressed: () => Navigator.of(context).pop(), icon: const Icon(Icons.home_rounded, size: 18), label: const Text('Início')),
                         ),
                       ],
                     ],
@@ -269,22 +189,13 @@ class _ResumoScreenState extends State<ResumoScreen> {
                   if (_viewModel.statusMessage != null) ...[
                     const SizedBox(height: 14),
                     Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 14,
-                        vertical: 10,
-                      ),
+                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
                       decoration: BoxDecoration(
                         color: QueimaiTheme.surface,
                         borderRadius: BorderRadius.circular(12),
                         border: Border.all(color: QueimaiTheme.border),
                       ),
-                      child: Text(
-                        _viewModel.statusMessage!,
-                        style: const TextStyle(
-                          color: QueimaiTheme.textPrimary,
-                          fontSize: 13,
-                        ),
-                      ),
+                      child: Text(_viewModel.statusMessage!, style: const TextStyle(color: QueimaiTheme.textPrimary, fontSize: 13)),
                     ),
                   ],
                 ],

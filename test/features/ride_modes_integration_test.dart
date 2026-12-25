@@ -12,6 +12,7 @@ import 'package:queimai/core/workouts/sample_workouts.dart';
 import 'package:queimai/features/atividades/atividades_screen.dart';
 import 'package:queimai/features/pedalando/pedalando_screen.dart';
 import 'package:queimai/features/pedalando/pedalando_view_model.dart';
+import 'package:queimai/widgets/live_route_map_view.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 RouteTrack _constantGradeRoute({
@@ -71,7 +72,9 @@ void main() {
       );
       addTearDown(vm.dispose);
 
+      expect(vm.mapCameraMode, LiveMapCameraMode.fitRoute);
       vm.startOrResume();
+      expect(vm.mapCameraMode, LiveMapCameraMode.followRider);
       expect(vm.controlMode, RideControlMode.routeSimulation);
       expect(ble.controlMode, TrainerControlMode.simulation);
 
@@ -262,11 +265,11 @@ void main() {
       await tester.tap(find.text('Tiros Z4 (8× 30s / 1m30s)'));
       await tester.pumpAndSettle();
 
-      // Portrait combined mode shows 3-tab switcher: Mapa | Treino | Dados + mini ERG strip
-      expect(find.text('Mapa'), findsOneWidget);
+      // Opens directly in fullscreen Zwift combined HUD (map + workout stages + top-right mini-card)
+      expect(find.text('KM/H'), findsOneWidget);
+      expect(find.text('1/20'), findsOneWidget);
+      expect(find.byTooltip('Pular bloco'), findsOneWidget);
       expect(find.text('Treino'), findsOneWidget);
-      expect(find.text('Dados'), findsOneWidget);
-      expect(find.text('Bloco 1/20'), findsOneWidget);
 
       ble.stopSimulator();
 
@@ -291,10 +294,10 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        expect(find.text('Treino ERG'), findsOneWidget);
+        expect(find.text('1/20'), findsOneWidget);
+        expect(find.byTooltip('Pular bloco'), findsOneWidget);
         expect(find.text('Altimetria'), findsOneWidget);
-        expect(find.text('Pular bloco'), findsOneWidget);
-        expect(find.text('CALORIAS QUEIMADAS'), findsOneWidget);
+        expect(find.text('Treino'), findsOneWidget);
       }
     },
   );
@@ -348,7 +351,7 @@ void main() {
   );
 
   testWidgets(
-    'Fullscreen expanded map displays Zwift-style HUD (left stages, center telemetry + load bar, top-right mini-card, left floating menu) without overflow',
+    'PedalandoScreen opens directly in fullscreen Zwift HUD for route, combined, and standalone workout without overflow',
     (tester) async {
       tester.view.devicePixelRatio = 2.0;
       addTearDown(tester.view.resetPhysicalSize);
@@ -361,7 +364,7 @@ void main() {
       addTearDown(history.dispose);
       addTearDown(perfil.dispose);
 
-      // 1. Route-only mode in portrait & landscape
+      // 1. Route-only mode opens directly fullscreen (no expand/collapse button)
       for (final size in const [
         Size(390 * 2, 844 * 2),
         Size(844 * 2, 390 * 2),
@@ -381,32 +384,24 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        await tester.tap(find.byTooltip('Expandir mapa'));
-        await tester.pumpAndSettle();
-
-        expect(find.byTooltip('Recolher mapa'), findsOneWidget);
+        expect(find.byTooltip('Expandir mapa'), findsNothing);
+        expect(find.byTooltip('Recolher mapa'), findsNothing);
         expect(find.text('KM/H'), findsOneWidget);
         expect(find.text('KM'), findsOneWidget);
         expect(find.text('ET'), findsOneWidget);
         expect(find.text('0 kcal'), findsOneWidget);
         expect(find.text('Volta 1'), findsOneWidget);
         expect(find.text('0 m'), findsOneWidget);
-        // Free-ride Zwift power card on the left (RPM, BPM, AVG, TSS)
         expect(find.text('RPM'), findsOneWidget);
         expect(find.text('BPM'), findsOneWidget);
         expect(find.text('AVG'), findsOneWidget);
         expect(find.text('TSS'), findsOneWidget);
 
-        // Open bottom-left floating controls menu
         await tester.tap(find.byTooltip('Controles do treino'));
         await tester.pumpAndSettle();
         expect(find.text('Iniciar treino'), findsOneWidget);
         expect(find.text('Altimetria'), findsWidgets);
-        expect(find.text('Sensores e ajustes'), findsOneWidget);
-
-        await tester.tap(find.byTooltip('Recolher mapa'));
-        await tester.pumpAndSettle();
-        expect(find.byTooltip('Expandir mapa'), findsOneWidget);
+        expect(find.text('Configurações e sensores'), findsOneWidget);
       }
 
       // 2. Combined Route + Workout mode in portrait, short landscape & tablet/desktop
@@ -431,10 +426,8 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        await tester.tap(find.byTooltip('Expandir mapa'));
-        await tester.pumpAndSettle();
-
-        expect(find.byTooltip('Recolher mapa'), findsOneWidget);
+        expect(find.byTooltip('Expandir mapa'), findsNothing);
+        expect(find.byTooltip('Recolher mapa'), findsNothing);
         expect(find.text('KM/H'), findsOneWidget);
         expect(find.text('0 kcal'), findsOneWidget);
         expect(find.text('100%'), findsOneWidget);
@@ -442,16 +435,11 @@ void main() {
         expect(find.byTooltip('Pular bloco'), findsOneWidget);
         expect(find.text('Treino'), findsOneWidget);
 
-        // Open bottom-left floating controls menu
         await tester.tap(find.byTooltip('Controles do treino'));
         await tester.pumpAndSettle();
         expect(find.text('Iniciar treino'), findsOneWidget);
         expect(find.text('Treino ERG'), findsOneWidget);
         expect(find.text('Altimetria'), findsWidgets);
-
-        await tester.tap(find.byTooltip('Recolher mapa'));
-        await tester.pumpAndSettle();
-        expect(find.byTooltip('Expandir mapa'), findsOneWidget);
       }
     },
   );

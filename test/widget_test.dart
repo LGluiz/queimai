@@ -42,12 +42,14 @@ void main() {
     await tester.tap(find.text('Pedalar agora'));
     await tester.pumpAndSettle();
 
-    expect(find.text('Pedalando'), findsOneWidget);
-    expect(find.text('POTÊNCIA'), findsOneWidget);
-    expect(find.text('CALORIAS QUEIMADAS'), findsOneWidget);
+    expect(find.text('KM/H'), findsOneWidget);
+    expect(find.text('RPM'), findsOneWidget);
+    expect(find.text('TSS'), findsOneWidget);
 
-    // Open Settings / Conectar screen from Pedalando AppBar
-    await tester.tap(find.byTooltip('Configurações e sensores'));
+    // Open Settings / Conectar screen from floating controls menu
+    await tester.tap(find.byTooltip('Controles do treino'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Configurações e sensores'));
     await tester.pumpAndSettle();
 
     expect(find.text('Dongle ANT+ USB'), findsOneWidget);
@@ -89,15 +91,17 @@ void main() {
     final navigatorState = tester.state<NavigatorState>(find.byType(Navigator));
     await navigatorState.maybePop();
     await tester.pumpAndSettle();
-    expect(find.text('Pedalando'), findsOneWidget);
+    expect(find.text('Alvo ${bleManager.ergTargetPowerW} W'), findsOneWidget);
 
-    // Quick tap on Finalizar must NOT finish the ride (prevents accidental taps)
+    // Open floating menu -> quick tap on Finalizar must NOT finish the ride
+    await tester.tap(find.byTooltip('Controles do treino'));
+    await tester.pumpAndSettle();
+
     final finishButton = find.text('Finalizar');
     await tester.ensureVisible(finishButton);
     await tester.pumpAndSettle();
     await tester.tap(finishButton);
     await tester.pump();
-    expect(find.text('Pedalando'), findsOneWidget);
     expect(find.text('Segure 2s'), findsOneWidget);
     expect(historyStore.treinos, isEmpty);
 

@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:queimai/core/ble/ble_manager.dart';
+import 'package:queimai/core/ble/ble_models.dart';
 import 'package:queimai/core/calc/zonas.dart';
 import 'package:queimai/core/models/route_track.dart';
 import 'package:queimai/core/models/workout_plan.dart';
@@ -11,20 +12,11 @@ import 'package:queimai/widgets/route_elevation_canvas.dart';
 import 'package:queimai/widgets/route_map_canvas.dart';
 import 'package:queimai/widgets/workout_chart_canvas.dart';
 
-/// Zwift-inspired fullscreen HUD overlay floating over the live route map.
-///
-/// Layout:
-/// - **Left** (when in a structured workout): vertical list of workout stages
-///   colored by zone, overall progress bar, time remaining, bias (`- 100% +`),
-///   stage counter, and skip stage action.
-/// - **Top-Center**: main telemetry card with Speed (larger), Distance (km),
-///   Elevation gain (m), Moving time, Grade (%) + Calories pill, colored
-///   zone/target block with animated stage load bar & countdown, huge current
-///   wattage, Heart Rate, and Cadence — with the elevation profile right below.
-/// - **Top-Right**: compact route position card (`RouteMapCanvas`) plus live
-///   workout chart (`WorkoutChartCanvas`) when a structured workout is active.
-/// - **Bottom-Left**: floating action button that expands ride controls
-///   (Start/Pause/Resume, Finish, Altimetria/ERG mode, Simulator, Settings).
+/// Unified Zwift-inspired fullscreen floating HUD for ALL 4 ride modes:
+/// 1. Route-Only (floating over fullscreen map)
+/// 2. Route + Structured Workout (floating over fullscreen map)
+/// 3. Standalone Structured Workout (floating over giant centered workout chart)
+/// 4. Free Ride (floating over dark zone-glow telemetry canvas)
 class FullscreenZwiftHud extends StatelessWidget {
   const FullscreenZwiftHud({
     super.key,
@@ -54,11 +46,14 @@ class FullscreenZwiftHud extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final route = viewModel.activeRoute!;
-    final pos = viewModel.routePosition ?? route.positionAt(0);
-    final hasWorkout = viewModel.hasActiveWorkout;
+    final route = viewModel.activeRoute;
+    final hasRoute = route != null;
+    final pos = hasRoute ? (viewModel.routePosition ?? route.positionAt(0)) : null;
     final workout = viewModel.activeWorkout;
     final workoutProgress = viewModel.workoutProgress;
+    final hasWorkout = workout != null && workoutProgress != null;
+    final isLocked = viewModel.sessionState != RideSessionState.idle;
+    final canPop = !isLocked && Navigator.of(context).canPop();
     final safePadding = MediaQuery.paddingOf(context);
 
     return LayoutBuilder(
@@ -72,40 +67,41 @@ class FullscreenZwiftHud extends StatelessWidget {
         final topEdge = safePadding.top + (isShort ? 6.0 : 10.0);
         final leftEdge = safePadding.left + 10.0;
         final rightEdge = safePadding.right + 10.0;
-        final bottomMenuEdge = safePadding.bottom + (isShort ? 38.0 : 44.0);
+        final bottomMenuEdge =
+            safePadding.bottom + (hasRoute ? (isShort ? 38.0 : 44.0) : 14.0);
 
         final leftPanelWidth = isWide ? 210.0 : 172.0;
         final rightPanelWidth = isWide ? 196.0 : 152.0;
-        final centerCardMaxWidth = isWide ? 450.0 : (isLandscapeRow ? 404.0 : 440.0);
+        final centerCardMaxWidth =
+            isWide ? 450.0 : (isLandscapeRow ? 404.0 : 440.0);
 
         final centerCard = _ZwiftCenterHudCard(
           viewModel: viewModel,
-          route: route,
           position: pos,
           compact: isShort || !isWide,
+          onOpenSettings: onOpenSettings,
         );
 
-        final rightMiniCard = _ZwiftTopRightMiniCard(
-          route: route,
-          position: pos,
-          loopRoute: viewModel.loopRoute,
-          elevationGainM: viewModel.elevationGainM,
-          workout: workout,
-          workoutProgress: workoutProgress,
-          ftpW: viewModel.perfil.ftpW,
-          biasScale: viewModel.workoutBiasScale,
-          compact: isShort || !isWide,
-        );
+        final Widget? rightMiniCard = hasRoute
+            ? _ZwiftTopRightMiniCard(
+                route: route,
+                position: pos!,
+                loopRoute: viewModel.loopRoute,
+                elevationGainM: viewModel.elevationGainM,
+                workout: workout,
+                workoutProgress: workoutProgress,
+                ftpW: viewModel.perfil.ftpW,
+                biasScale: viewModel.workoutBiasScale,
+                compact: isShort || !isWide,
+              )
+            : null;
 
-        final Widget leftSidePanel = (hasWorkout &&
-                workout != null &&
-                workoutProgress != null)
+        final Widget leftSidePanel = hasWorkout
             ? _ZwiftWorkoutStagesPanel(
                 workout: workout,
                 progress: workoutProgress,
                 ftpW: viewModel.perfil.ftpW,
                 biasScale: viewModel.workoutBiasScale,
-                isFreeMode: viewModel.controlMode == RideControlMode.free,
                 compact: isShort || !isWide,
                 onDecreaseBias: () => viewModel.adjustWorkoutBias(-0.05),
                 onIncreaseBias: () => viewModel.adjustWorkoutBias(0.05),
@@ -117,12 +113,66 @@ class FullscreenZwiftHud extends StatelessWidget {
               );
 
         final leftPanelMaxHeight = (height - topEdge - bottomMenuEdge - 66)
-            .clamp(120.0, 440.0);
+            .clamp(120.0, 460.0);
+
+        // Truly center top HUD card on wide non-route layouts (standalone workout / free ride)
+        final symmetricHorizontalInset = leftEdge + leftPanelWidth + 10;
+        final canTrulyCenterNonRoute =
+            !hasRoute && (width - (symmetricHorizontalInset * 2)) >= 400;
 
         return Stack(
           children: [
+            // Fullscreen dark backdrop for standalone workout or free ride
+            if (!hasRoute)
+              Positioned.fill(
+                child: _AmbientCockpitBackdrop(
+                  accentColor: QueimaiTheme.colorForPowerZone(
+                    hasWorkout
+                        ? workoutProgress.targetZone
+                        : viewModel.currentPowerZone,
+                  ),
+                ),
+              ),
+
+            // Standalone Workout (Landscape/Desktop): GIANT workout chart filling the screen!
+            if (!hasRoute && hasWorkout && isLandscapeRow)
+              Positioned(
+                top: topEdge + (isShort ? 132.0 : 170.0),
+                left: leftEdge + leftPanelWidth + 12,
+                right: rightEdge + 4,
+                bottom: bottomMenuEdge + 8,
+                child: _FullscreenWorkoutChartCanvas(
+                  workout: workout,
+                  progress: workoutProgress,
+                  ftpW: viewModel.perfil.ftpW,
+                  biasScale: viewModel.workoutBiasScale,
+                  compact: isShort,
+                ),
+              ),
+
+            // Free Ride (Landscape/Desktop): Clean centered power/ERG hero stage
+            if (!hasRoute && !hasWorkout && isLandscapeRow)
+              Positioned(
+                top: topEdge + (isShort ? 88.0 : 106.0),
+                left: leftEdge + leftPanelWidth + 14,
+                right: rightEdge + 14,
+                bottom: bottomMenuEdge + 10,
+                child: Center(
+                  child: SingleChildScrollView(
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 460),
+                      child: _FreeRideCenterStage(
+                        viewModel: viewModel,
+                        compact: isShort,
+                        onOpenSettings: onOpenSettings,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+
             if (isLandscapeRow) ...[
-              // Left: Zwift workout stages list (in workout) OR Zwift power/zone card (route only)
+              // Left panel: Workout stages (in workout) OR Zwift Power/Zone Card (route/free)
               Positioned(
                 top: topEdge,
                 left: leftEdge,
@@ -136,8 +186,14 @@ class FullscreenZwiftHud extends StatelessWidget {
               // Top-Center: Main Zwift HUD Card
               Positioned(
                 top: topEdge,
-                left: leftEdge + leftPanelWidth + 8,
-                right: rightEdge + rightPanelWidth + 8,
+                left: canTrulyCenterNonRoute
+                    ? symmetricHorizontalInset
+                    : leftEdge + leftPanelWidth + 8,
+                right: rightMiniCard != null
+                    ? rightEdge + rightPanelWidth + 8
+                    : (canTrulyCenterNonRoute
+                          ? symmetricHorizontalInset
+                          : rightEdge),
                 child: Align(
                   alignment: Alignment.topCenter,
                   child: ConstrainedBox(
@@ -147,62 +203,133 @@ class FullscreenZwiftHud extends StatelessWidget {
                 ),
               ),
 
-              // Top-Right: Compact route position + elevation + workout chart mini-card
-              Positioned(
-                top: topEdge,
-                right: rightEdge,
-                width: rightPanelWidth,
-                child: rightMiniCard,
-              ),
+              // Top-Right: Compact route position + elevation + workout chart mini-card (map modes)
+              if (rightMiniCard != null)
+                Positioned(
+                  top: topEdge,
+                  right: rightEdge,
+                  width: rightPanelWidth,
+                  child: rightMiniCard,
+                ),
             ] else ...[
-              // Portrait / narrow mobile layout:
-              // Center HUD at top, with Left card & Right route/elevation mini-card below.
-              Positioned(
-                top: topEdge,
-                left: leftEdge,
-                right: rightEdge,
-                child: Align(
-                  alignment: Alignment.topCenter,
-                  child: ConstrainedBox(
-                    constraints: BoxConstraints(maxWidth: centerCardMaxWidth),
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        centerCard,
-                        const SizedBox(height: 6),
-                        Row(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Expanded(
-                              flex: 55,
-                              child: ConstrainedBox(
-                                constraints: BoxConstraints(
-                                  maxHeight:
-                                      (height * 0.25).clamp(130.0, 220.0),
+              // Portrait / narrow mobile layout
+              if (hasRoute)
+                Positioned(
+                  top: topEdge,
+                  left: leftEdge,
+                  right: rightEdge,
+                  child: Align(
+                    alignment: Alignment.topCenter,
+                    child: ConstrainedBox(
+                      constraints: BoxConstraints(maxWidth: centerCardMaxWidth),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          centerCard,
+                          const SizedBox(height: 6),
+                          Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Expanded(
+                                flex: 55,
+                                child: ConstrainedBox(
+                                  constraints: BoxConstraints(
+                                    maxHeight:
+                                        (height * 0.25).clamp(130.0, 220.0),
+                                  ),
+                                  child: leftSidePanel,
                                 ),
-                                child: leftSidePanel,
                               ),
+                              const SizedBox(width: 6),
+                              Expanded(flex: 45, child: rightMiniCard!),
+                            ],
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                )
+              else if (hasWorkout)
+                // Portrait Standalone Workout: Center HUD + HUGE Workout Chart + Stages list
+                Positioned(
+                  top: topEdge,
+                  left: leftEdge,
+                  right: rightEdge,
+                  bottom: bottomMenuEdge + 54,
+                  child: Align(
+                    alignment: Alignment.topCenter,
+                    child: ConstrainedBox(
+                      constraints: BoxConstraints(maxWidth: centerCardMaxWidth),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          centerCard,
+                          const SizedBox(height: 8),
+                          Expanded(
+                            child: _FullscreenWorkoutChartCanvas(
+                              workout: workout,
+                              progress: workoutProgress,
+                              ftpW: viewModel.perfil.ftpW,
+                              biasScale: viewModel.workoutBiasScale,
+                              compact: false,
                             ),
-                            const SizedBox(width: 6),
-                            Expanded(flex: 45, child: rightMiniCard),
+                          ),
+                          const SizedBox(height: 8),
+                          ConstrainedBox(
+                            constraints: BoxConstraints(
+                              maxHeight: (height * 0.24).clamp(120.0, 200.0),
+                            ),
+                            child: leftSidePanel,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                )
+              else
+                // Portrait Free Ride: Top Center Card + Zwift Power Card + ERG/Hero stage
+                Positioned(
+                  top: topEdge,
+                  left: leftEdge,
+                  right: rightEdge,
+                  bottom: bottomMenuEdge + 54,
+                  child: Align(
+                    alignment: Alignment.topCenter,
+                    child: ConstrainedBox(
+                      constraints: BoxConstraints(maxWidth: centerCardMaxWidth),
+                      child: SingleChildScrollView(
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            centerCard,
+                            const SizedBox(height: 10),
+                            leftSidePanel,
+                            const SizedBox(height: 10),
+                            _FreeRideCenterStage(
+                              viewModel: viewModel,
+                              compact: true,
+                              showHeroPower: false,
+                              onOpenSettings: onOpenSettings,
+                            ),
                           ],
                         ),
-                      ],
+                      ),
                     ),
                   ),
                 ),
-              ),
             ],
 
-            // Bottom-Left: Floating ride control menu button (Start/Pause/Finish/Modes)
+            // Bottom-Left: Floating Back Button (when idle & canPop) + Ride Controls Menu
             Positioned(
               left: leftEdge,
               bottom: bottomMenuEdge,
               child: _FloatingRideMenuDock(
                 viewModel: viewModel,
                 menuOpenNotifier: menuOpenNotifier,
-                maxMenuHeight: (height - bottomMenuEdge - topEdge - 40)
+                showBackButton: canPop,
+                maxMenuHeight: (height - bottomMenuEdge - topEdge - 44)
                     .clamp(160.0, 420.0),
                 maxMenuWidth: (width - leftEdge - rightEdge).clamp(240.0, 320.0),
                 onStartOrResume: onStartOrResume,
@@ -215,6 +342,362 @@ class FullscreenZwiftHud extends StatelessWidget {
           ],
         );
       },
+    );
+  }
+}
+
+/// Subtle dark cockpit backdrop with a soft zone-colored radial glow for
+/// standalone workout and free-ride screens.
+class _AmbientCockpitBackdrop extends StatelessWidget {
+  const _AmbientCockpitBackdrop({required this.accentColor});
+
+  final Color accentColor;
+
+  @override
+  Widget build(BuildContext context) {
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: QueimaiTheme.background,
+        gradient: RadialGradient(
+          center: const Alignment(0.0, 0.15),
+          radius: 1.05,
+          colors: [
+            accentColor.withValues(alpha: 0.12),
+            QueimaiTheme.background,
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Giant fullscreen workout interval chart card for standalone workout rides.
+class _FullscreenWorkoutChartCanvas extends StatelessWidget {
+  const _FullscreenWorkoutChartCanvas({
+    required this.workout,
+    required this.progress,
+    required this.ftpW,
+    required this.biasScale,
+    required this.compact,
+  });
+
+  final WorkoutPlan workout;
+  final WorkoutProgress progress;
+  final int ftpW;
+  final double biasScale;
+  final bool compact;
+
+  @override
+  Widget build(BuildContext context) {
+    final nextBlock = progress.nextBlock;
+    final nextWatts = nextBlock?.targetWattsAt(
+      progressInBlock: 0.0,
+      ftpW: ftpW,
+      biasScale: biasScale,
+    );
+    final zoneColor = progress.finished
+        ? QueimaiTheme.success
+        : QueimaiTheme.colorForPowerZone(progress.targetZone);
+
+    return _HudGlassCard(
+      padding: EdgeInsets.fromLTRB(
+        compact ? 10 : 14,
+        compact ? 8 : 12,
+        compact ? 10 : 14,
+        compact ? 8 : 10,
+      ),
+      borderRadius: 18,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Icon(Icons.bar_chart_rounded, size: 15, color: zoneColor),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  progress.finished
+                      ? 'Treino concluído · Modo livre'
+                      : '${progress.block.label} · ${(progress.overallProgress * 100).round()}%',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+              ),
+              if (nextBlock != null && !progress.finished) ...[
+                const SizedBox(width: 8),
+                Flexible(
+                  child: Text(
+                    'Próximo: ${nextBlock.label} · $nextWatts W',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    textAlign: TextAlign.right,
+                    style: const TextStyle(
+                      color: QueimaiTheme.textSecondary,
+                      fontSize: 11,
+                      fontWeight: FontWeight.w700,
+                      fontFeatures: QueimaiTheme.tabularFigures,
+                    ),
+                  ),
+                ),
+              ],
+            ],
+          ),
+          SizedBox(height: compact ? 6 : 10),
+          Expanded(
+            child: WorkoutChartCanvas(
+              workout: workout,
+              ftpW: ftpW,
+              elapsedSeconds: progress.elapsedSeconds,
+              biasScale: biasScale,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Center stage shown on Free Ride mode (no route, no structured workout):
+/// displays big centered power/zone status, sensor connection status pill, and
+/// live ERG +/-10W controls whenever ERG is active.
+class _FreeRideCenterStage extends StatelessWidget {
+  const _FreeRideCenterStage({
+    required this.viewModel,
+    required this.compact,
+    required this.onOpenSettings,
+    this.showHeroPower = true,
+  });
+
+  final PedalandoViewModel viewModel;
+  final bool compact;
+  final VoidCallback onOpenSettings;
+  final bool showHeroPower;
+
+  @override
+  Widget build(BuildContext context) {
+    final ble = viewModel.bleManager;
+    final zone = viewModel.currentPowerZone;
+    final zoneColor = QueimaiTheme.colorForPowerZone(zone);
+
+    final (statusLabel, statusColor, statusIcon) = switch (ble.trainerStatus) {
+      BleConnectionStatus.connected when ble.isAntActive => (
+        ble.connectedTrainerName ?? 'Rolo ANT+ conectado',
+        const Color(0xFF38BDF8),
+        Icons.settings_input_antenna_rounded,
+      ),
+      BleConnectionStatus.connected when ble.isSimulatorActive => (
+        ble.connectedTrainerName ?? 'Simulador ativo',
+        QueimaiTheme.primary,
+        Icons.bolt_rounded,
+      ),
+      BleConnectionStatus.connected => (
+        ble.connectedTrainerName ?? 'Rolo conectado',
+        QueimaiTheme.success,
+        Icons.bluetooth_connected_rounded,
+      ),
+      BleConnectionStatus.reconnecting => (
+        'Reconectando ao rolo...',
+        QueimaiTheme.warning,
+        Icons.sync_rounded,
+      ),
+      BleConnectionStatus.connecting => (
+        'Conectando ao rolo...',
+        QueimaiTheme.warning,
+        Icons.bluetooth_searching_rounded,
+      ),
+      BleConnectionStatus.disconnected => (
+        'Sem rolo conectado — toque para conectar',
+        QueimaiTheme.textSecondary,
+        Icons.settings_rounded,
+      ),
+    };
+
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (showHeroPower) ...[
+          _HudGlassCard(
+            padding: EdgeInsets.symmetric(
+              horizontal: 20,
+              vertical: compact ? 14 : 22,
+            ),
+            borderRadius: 20,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  zone == null
+                      ? 'PEDALADA LIVRE'
+                      : '${zone.code} · ${zone.label.toUpperCase()}',
+                  style: TextStyle(
+                    color: zoneColor,
+                    fontSize: 12,
+                    fontWeight: FontWeight.w900,
+                    letterSpacing: 1.2,
+                  ),
+                ),
+                const SizedBox(height: 6),
+                FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.baseline,
+                    textBaseline: TextBaseline.alphabetic,
+                    children: [
+                      Text(
+                        '${viewModel.currentPowerW}',
+                        style: TextStyle(
+                          color: Colors.white,
+                          fontSize: compact ? 58 : 78,
+                          fontWeight: FontWeight.w900,
+                          height: 0.95,
+                          fontFeatures: QueimaiTheme.tabularFigures,
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      Text(
+                        'W',
+                        style: TextStyle(
+                          color: zoneColor,
+                          fontSize: compact ? 22 : 28,
+                          fontWeight: FontWeight.w900,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  viewModel.isAutoPausedByZeroPower
+                      ? 'Pedal parado (auto-pausa)'
+                      : '${viewModel.ftpPercent}% FTP · Média ${viewModel.avgPowerW} W · Máx ${viewModel.maxPowerW} W',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    color: QueimaiTheme.textSecondary,
+                    fontSize: 12,
+                    fontWeight: FontWeight.w700,
+                    fontFeatures: QueimaiTheme.tabularFigures,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 10),
+        ],
+        // Live ERG quick control card when ERG mode is active in Free Ride
+        if (ble.ergEnabled) ...[
+          _HudGlassCard(
+            padding: const EdgeInsets.all(12),
+            borderRadius: 16,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 3,
+                      ),
+                      decoration: BoxDecoration(
+                        color: QueimaiTheme.primary.withValues(alpha: 0.2),
+                        borderRadius: BorderRadius.circular(999),
+                        border: Border.all(
+                          color: QueimaiTheme.primary.withValues(alpha: 0.6),
+                        ),
+                      ),
+                      child: const Text(
+                        'ERG',
+                        style: TextStyle(
+                          color: QueimaiTheme.primarySoft,
+                          fontSize: 10.5,
+                          fontWeight: FontWeight.w900,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        'Alvo ${ble.ergTargetPowerW} W',
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 16,
+                          fontWeight: FontWeight.w900,
+                          fontFeatures: QueimaiTheme.tabularFigures,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                Row(
+                  children: [
+                    Expanded(
+                      child: HoldRepeatButton(
+                        onStep: () => ble.adjustErgTargetPower(-10),
+                        icon: Icons.remove_rounded,
+                        label: '10 W',
+                        filled: false,
+                        height: 44,
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: HoldRepeatButton(
+                        onStep: () => ble.adjustErgTargetPower(10),
+                        icon: Icons.add_rounded,
+                        label: '10 W',
+                        filled: true,
+                        height: 44,
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 10),
+        ],
+        // Compact sensor connection pill
+        InkWell(
+          onTap: onOpenSettings,
+          borderRadius: BorderRadius.circular(14),
+          child: _HudGlassCard(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+            borderRadius: 14,
+            child: Row(
+              children: [
+                Icon(statusIcon, size: 16, color: statusColor),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    statusLabel,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: statusColor,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+                const Icon(
+                  Icons.chevron_right_rounded,
+                  size: 17,
+                  color: QueimaiTheme.textSecondary,
+                ),
+              ],
+            ),
+          ),
+        ),
+      ],
     );
   }
 }
@@ -255,26 +738,27 @@ class _HudGlassCard extends StatelessWidget {
 }
 
 /// Top-Center main Zwift HUD card:
-/// - Row 1: Speed (larger), KM, Elevation M, Moving Time
+/// - Row 1: Speed (larger), KM, Moving Time
 /// - Orange progress divider
-/// - Row 2: Grade % + mode tag (left) & Calories pill (right)
-/// - Row 3: Colored zone/target card + animated top load bar & countdown +
-///          Huge current wattage + stacked Heart Rate & Cadence
+/// - Row 2: Grade % (when on route) + mode tag on left, Calories pill flush right
+/// - Row 3 (Workout modes): Colored zone/target card + animated top load bar &
+///          countdown + Huge current wattage + stacked Heart Rate & Cadence
 class _ZwiftCenterHudCard extends StatelessWidget {
   const _ZwiftCenterHudCard({
     required this.viewModel,
-    required this.route,
     required this.position,
     required this.compact,
+    required this.onOpenSettings,
   });
 
   final PedalandoViewModel viewModel;
-  final RouteTrack route;
-  final RoutePosition position;
+  final RoutePosition? position;
   final bool compact;
+  final VoidCallback onOpenSettings;
 
   @override
   Widget build(BuildContext context) {
+    final hasRoute = position != null;
     final hasWorkout = viewModel.hasActiveWorkout;
     final progress = viewModel.workoutProgress;
     final powerZone = viewModel.currentPowerZone;
@@ -288,9 +772,6 @@ class _ZwiftCenterHudCard extends StatelessWidget {
     final isFreeMode = viewModel.controlMode == RideControlMode.free;
     final showWorkoutHero = hasWorkout && progress != null;
 
-    // Determine left colored zone/target box + top animated progress bar values
-    // (shown in the center card only when a structured workout is active;
-    // when riding a route without a workout, power/HR/cadence live on the left card).
     final Color stageColor;
     final String stageTopLabel;
     final String stageMainValue;
@@ -334,16 +815,20 @@ class _ZwiftCenterHudCard extends StatelessWidget {
       stageCountdownText = '';
     }
 
-    final topBarProgress = hasWorkout && progress != null
+    final topBarProgress = showWorkoutHero
         ? progress.overallProgress.clamp(0.0, 1.0)
-        : position.progress.clamp(0.0, 1.0);
+        : (hasRoute
+              ? position!.progress.clamp(0.0, 1.0)
+              : (viewModel.ftpPercent / 100.0).clamp(0.0, 1.0));
 
     final modeBadgeLabel = switch (viewModel.controlMode) {
-      RideControlMode.ergWorkout => 'TREINO ERG',
+      RideControlMode.ergWorkout =>
+        hasRoute ? 'TREINO ERG' : 'TREINO ERG · ${viewModel.ftpPercent}% FTP',
       RideControlMode.ergManual => 'ERG ${viewModel.manualErgTargetW}W',
       RideControlMode.routeSimulation =>
         'SIM ${(viewModel.gradeDifficultyScale * 100).round()}%',
-      RideControlMode.free => 'MODO LIVRE',
+      RideControlMode.free =>
+        hasWorkout ? 'MODO LIVRE' : 'PEDALANDO · ${viewModel.ftpPercent}% FTP',
     };
 
     return _HudGlassCard(
@@ -405,49 +890,56 @@ class _ZwiftCenterHudCard extends StatelessWidget {
             ),
           ),
           SizedBox(height: compact ? 5 : 6),
-          // Row 2: Grade + Mode on left, Calories pill on right (replaces Level/Drops)
+          // Row 2: Grade (if route) + Mode on left, Calories pill flush right
           Row(
             children: [
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2.5),
-                decoration: BoxDecoration(
-                  color: gradeColor.withValues(alpha: 0.16),
-                  borderRadius: BorderRadius.circular(999),
-                  border: Border.all(color: gradeColor.withValues(alpha: 0.45)),
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(
-                      grade >= 0.5
-                          ? Icons.trending_up_rounded
-                          : (grade <= -0.5
-                                ? Icons.trending_down_rounded
-                                : Icons.trending_flat_rounded),
-                      size: 13,
-                      color: gradeColor,
+              if (hasRoute) ...[
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 7,
+                    vertical: 2.5,
+                  ),
+                  decoration: BoxDecoration(
+                    color: gradeColor.withValues(alpha: 0.16),
+                    borderRadius: BorderRadius.circular(999),
+                    border: Border.all(
+                      color: gradeColor.withValues(alpha: 0.45),
                     ),
-                    const SizedBox(width: 3),
-                    Text(
-                      '${grade >= 0 ? '+' : ''}${grade.toStringAsFixed(1)}%',
-                      style: TextStyle(
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        grade >= 0.5
+                            ? Icons.trending_up_rounded
+                            : (grade <= -0.5
+                                  ? Icons.trending_down_rounded
+                                  : Icons.trending_flat_rounded),
+                        size: 13,
                         color: gradeColor,
-                        fontSize: 11,
-                        fontWeight: FontWeight.w900,
-                        fontFeatures: QueimaiTheme.tabularFigures,
                       ),
-                    ),
-                  ],
+                      const SizedBox(width: 3),
+                      Text(
+                        '${grade >= 0 ? '+' : ''}${grade.toStringAsFixed(1)}%',
+                        style: TextStyle(
+                          color: gradeColor,
+                          fontSize: 11,
+                          fontWeight: FontWeight.w900,
+                          fontFeatures: QueimaiTheme.tabularFigures,
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
-              ),
-              const SizedBox(width: 6),
+                const SizedBox(width: 6),
+              ],
               Expanded(
                 child: Text(
                   modeBadgeLabel,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
-                    color: isFreeMode
+                    color: isFreeMode && hasWorkout
                         ? QueimaiTheme.success
                         : QueimaiTheme.textSecondary,
                     fontSize: 10.5,
@@ -457,7 +949,7 @@ class _ZwiftCenterHudCard extends StatelessWidget {
                 ),
               ),
               const SizedBox(width: 8),
-              // Calories pill aligned flush right (Zwift Drops-style vibrant pill!)
+              // Calories pill aligned flush right
               Container(
                 padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
                 decoration: BoxDecoration(
@@ -494,14 +986,13 @@ class _ZwiftCenterHudCard extends StatelessWidget {
               ),
             ],
           ),
-          // Row 3 (Workout only): Colored Zone/Target Box + Top Animated Stage Load Bar + Huge Watts + HR/Cadence
+          // Row 3 (Workout modes): Colored Zone/Target Box + Top Animated Stage Load Bar + Huge Watts + HR/Cadence
           if (showWorkoutHero) ...[
             SizedBox(height: compact ? 6 : 8),
             IntrinsicHeight(
               child: Row(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  // Left colored zone/target card (green/blue/amber/red Zwift block)
                   Container(
                     width: compact ? 92 : 112,
                     padding: EdgeInsets.symmetric(
@@ -567,7 +1058,6 @@ class _ZwiftCenterHudCard extends StatelessWidget {
                       ],
                     ),
                   ),
-                  // Right side: Animated stage loading bar along top + countdown + HUGE Watts + HR & Cadence
                   Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -600,7 +1090,6 @@ class _ZwiftCenterHudCard extends StatelessWidget {
                             ),
                           ),
                         ),
-                        // Countdown label aligned under right edge of load bar
                         Padding(
                           padding: const EdgeInsets.only(top: 2, right: 2),
                           child: Row(
@@ -632,7 +1121,6 @@ class _ZwiftCenterHudCard extends StatelessWidget {
                             ],
                           ),
                         ),
-                        // HUGE Current Wattage + stacked HR & Cadence
                         Expanded(
                           child: Padding(
                             padding: const EdgeInsets.only(left: 10, right: 2),
@@ -817,7 +1305,7 @@ class _ZwiftTopMetric extends StatelessWidget {
 }
 
 /// Compact Zwift free-ride power/zone card displayed on the left when riding
-/// a route WITHOUT a structured workout:
+/// WITHOUT a structured workout:
 /// - Hero row: zone-colored lightning icon + huge current Power (W)
 /// - 6-segment Power Zone bar highlighting the active zone
 /// - 2×2 grid: RPM (cadence), BPM (heart rate), AVG (average watts), TSS
@@ -859,7 +1347,6 @@ class _ZwiftFreeRidePowerCard extends StatelessWidget {
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          // Top hero row: zone-colored lightning bolt + HUGE wattage
           Row(
             crossAxisAlignment: CrossAxisAlignment.center,
             children: [
@@ -946,7 +1433,6 @@ class _ZwiftFreeRidePowerCard extends StatelessWidget {
             ),
           ),
           SizedBox(height: compact ? 6 : 8),
-          // 2×2 Metrics Grid: RPM | BPM  and  AVG | TSS
           Row(
             children: [
               Expanded(
@@ -1081,7 +1567,6 @@ class _ZwiftWorkoutStagesPanel extends StatelessWidget {
     required this.progress,
     required this.ftpW,
     required this.biasScale,
-    required this.isFreeMode,
     required this.compact,
     required this.onDecreaseBias,
     required this.onIncreaseBias,
@@ -1092,7 +1577,6 @@ class _ZwiftWorkoutStagesPanel extends StatelessWidget {
   final WorkoutProgress progress;
   final int ftpW;
   final double biasScale;
-  final bool isFreeMode;
   final bool compact;
   final VoidCallback onDecreaseBias;
   final VoidCallback onIncreaseBias;
@@ -1111,7 +1595,6 @@ class _ZwiftWorkoutStagesPanel extends StatelessWidget {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            // Header: Workout Name + Orange Progress Bar + "Termina em MM:SS"
             Padding(
               padding: EdgeInsets.fromLTRB(
                 compact ? 8 : 10,
@@ -1166,7 +1649,6 @@ class _ZwiftWorkoutStagesPanel extends StatelessWidget {
                 ],
               ),
             ),
-            // Scrollable zone-colored workout stages list
             Flexible(
               child: ListView.separated(
                 shrinkWrap: true,
@@ -1258,7 +1740,6 @@ class _ZwiftWorkoutStagesPanel extends StatelessWidget {
                 },
               ),
             ),
-            // Footer: "- 100% +" bias controls + "★ X/Y" + skip icon
             Container(
               padding: EdgeInsets.symmetric(
                 horizontal: compact ? 5 : 8,
@@ -1587,13 +2068,15 @@ class _ZwiftTopRightMiniCard extends StatelessWidget {
   }
 }
 
-/// Floating action button on the bottom-left that expands an inline menu with
-/// Start/Pause/Resume, Finish, Resistance control mode (Altimetria/ERG),
-/// Simulator controls, and Settings — without modals or `setState`.
+/// Floating action button on the bottom-left (with optional floating Back button
+/// when idle) that expands an inline menu with Start/Pause/Resume, Finish,
+/// Resistance control mode (Altimetria/ERG/Treino ERG), Simulator controls, and
+/// Settings — without modals or `setState`.
 class _FloatingRideMenuDock extends StatelessWidget {
   const _FloatingRideMenuDock({
     required this.viewModel,
     required this.menuOpenNotifier,
+    required this.showBackButton,
     required this.maxMenuHeight,
     required this.maxMenuWidth,
     required this.onStartOrResume,
@@ -1605,6 +2088,7 @@ class _FloatingRideMenuDock extends StatelessWidget {
 
   final PedalandoViewModel viewModel;
   final ValueNotifier<bool> menuOpenNotifier;
+  final bool showBackButton;
   final double maxMenuHeight;
   final double maxMenuWidth;
   final VoidCallback onStartOrResume;
@@ -1618,6 +2102,7 @@ class _FloatingRideMenuDock extends StatelessWidget {
     final state = viewModel.sessionState;
     final isRiding = state == RideSessionState.riding;
     final isPaused = state == RideSessionState.paused;
+    final hasRoute = viewModel.hasActiveRoute;
     final hasWorkout = viewModel.hasActiveWorkout;
     final isManualErg = viewModel.controlMode == RideControlMode.ergManual;
     final isWorkoutControl =
@@ -1695,7 +2180,7 @@ class _FloatingRideMenuDock extends StatelessWidget {
                         ),
                         const SizedBox(height: 8),
                         // Trainer control mode switcher
-                        if (hasWorkout) ...[
+                        if (hasRoute && hasWorkout) ...[
                           Row(
                             children: [
                               Expanded(
@@ -1729,7 +2214,7 @@ class _FloatingRideMenuDock extends StatelessWidget {
                               child: Text('Subidas $scalePct%'),
                             ),
                           ],
-                        ] else ...[
+                        ] else if (hasRoute) ...[
                           Row(
                             children: [
                               Expanded(
@@ -1800,6 +2285,84 @@ class _FloatingRideMenuDock extends StatelessWidget {
                               ),
                               child: Text('Subidas $scalePct%'),
                             ),
+                        ] else if (!hasWorkout) ...[
+                          // Free ride: optional manual ERG toggle
+                          Row(
+                            children: [
+                              Expanded(
+                                child: _MenuModeChip(
+                                  label: 'Livre',
+                                  selected: !isManualErg,
+                                  onTap: () => viewModel.setRideControlMode(
+                                    RideControlMode.free,
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 6),
+                              Expanded(
+                                child: _MenuModeChip(
+                                  label: 'ERG',
+                                  selected: isManualErg,
+                                  onTap: () => viewModel.setRideControlMode(
+                                    RideControlMode.ergManual,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                          if (isManualErg) ...[
+                            const SizedBox(height: 6),
+                            Row(
+                              children: [
+                                SizedBox(
+                                  width: 54,
+                                  child: HoldRepeatButton(
+                                    onStep: () =>
+                                        viewModel.adjustManualErgPower(-10),
+                                    label: '-10',
+                                    height: 34,
+                                    fontSize: 12,
+                                  ),
+                                ),
+                                Expanded(
+                                  child: Text(
+                                    '${viewModel.manualErgTargetW} W',
+                                    textAlign: TextAlign.center,
+                                    style: const TextStyle(
+                                      color: QueimaiTheme.primarySoft,
+                                      fontSize: 14,
+                                      fontWeight: FontWeight.w900,
+                                      fontFeatures: QueimaiTheme.tabularFigures,
+                                    ),
+                                  ),
+                                ),
+                                SizedBox(
+                                  width: 54,
+                                  child: HoldRepeatButton(
+                                    onStep: () =>
+                                        viewModel.adjustManualErgPower(10),
+                                    label: '+10',
+                                    filled: true,
+                                    height: 34,
+                                    fontSize: 12,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ],
+                        ] else ...[
+                          // Standalone workout: quick Skip / Bias inside menu too
+                          OutlinedButton.icon(
+                            onPressed:
+                                (viewModel.workoutProgress?.finished ?? true)
+                                    ? null
+                                    : viewModel.skipWorkoutBlock,
+                            style: OutlinedButton.styleFrom(
+                              minimumSize: const Size(0, 36),
+                            ),
+                            icon: const Icon(Icons.skip_next_rounded, size: 17),
+                            label: const Text('Pular bloco'),
+                          ),
                         ],
                         if (ble.isSimulatorActive &&
                             !isManualErg &&
@@ -1817,7 +2380,7 @@ class _FloatingRideMenuDock extends StatelessWidget {
                             minimumSize: const Size(0, 36),
                           ),
                           icon: const Icon(Icons.settings_rounded, size: 16),
-                          label: const Text('Sensores e ajustes'),
+                          label: const Text('Configurações e sensores'),
                         ),
                       ],
                     ),
@@ -1826,59 +2389,81 @@ class _FloatingRideMenuDock extends StatelessWidget {
               ),
               const SizedBox(height: 8),
             ],
-            // Floating toggle button on the left
-            Tooltip(
-              message: 'Controles do treino',
-              child: Material(
-                color: isOpen ? QueimaiTheme.surfaceElevated : fabColor,
-                borderRadius: BorderRadius.circular(999),
-                elevation: 6,
-                child: InkWell(
-                  onTap: () => menuOpenNotifier.value = !isOpen,
-                  borderRadius: BorderRadius.circular(999),
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 13,
-                      vertical: 10,
-                    ),
-                    decoration: BoxDecoration(
-                      borderRadius: BorderRadius.circular(999),
-                      border: Border.all(
-                        color: Colors.white.withValues(alpha: 0.22),
-                      ),
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(
-                          isOpen
-                              ? Icons.close_rounded
-                              : (isRiding
-                                    ? Icons.pause_circle_outline_rounded
-                                    : Icons.play_arrow_rounded),
-                          size: 19,
-                          color: Colors.white,
+            // Bottom-left floating pill row: optional BackButton + Ride Controls pill
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (showBackButton) ...[
+                  Material(
+                    color: const Color(0xFF141822).withValues(alpha: 0.86),
+                    shape: const CircleBorder(),
+                    elevation: 5,
+                    child: Container(
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        border: Border.all(
+                          color: Colors.white.withValues(alpha: 0.18),
                         ),
-                        const SizedBox(width: 6),
-                        Text(
-                          isOpen
-                              ? 'Fechar'
-                              : switch (state) {
-                                  RideSessionState.idle => 'Iniciar',
-                                  RideSessionState.riding => 'Controles',
-                                  RideSessionState.paused => 'Pausado',
-                                },
-                          style: const TextStyle(
-                            color: Colors.white,
-                            fontSize: 12.5,
-                            fontWeight: FontWeight.w900,
+                      ),
+                      child: const BackButton(color: Colors.white),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                ],
+                Tooltip(
+                  message: 'Controles do treino',
+                  child: Material(
+                    color: isOpen ? QueimaiTheme.surfaceElevated : fabColor,
+                    borderRadius: BorderRadius.circular(999),
+                    elevation: 6,
+                    child: InkWell(
+                      onTap: () => menuOpenNotifier.value = !isOpen,
+                      borderRadius: BorderRadius.circular(999),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 13,
+                          vertical: 10,
+                        ),
+                        decoration: BoxDecoration(
+                          borderRadius: BorderRadius.circular(999),
+                          border: Border.all(
+                            color: Colors.white.withValues(alpha: 0.22),
                           ),
                         ),
-                      ],
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              isOpen
+                                  ? Icons.close_rounded
+                                  : (isRiding
+                                        ? Icons.pause_circle_outline_rounded
+                                        : Icons.play_arrow_rounded),
+                              size: 19,
+                              color: Colors.white,
+                            ),
+                            const SizedBox(width: 6),
+                            Text(
+                              isOpen
+                                  ? 'Fechar'
+                                  : switch (state) {
+                                      RideSessionState.idle => 'Iniciar',
+                                      RideSessionState.riding => 'Controles',
+                                      RideSessionState.paused => 'Pausado',
+                                    },
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w900,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
                     ),
                   ),
                 ),
-              ),
+              ],
             ),
           ],
         );

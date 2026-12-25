@@ -69,8 +69,6 @@ class LiveRouteMapView extends StatefulWidget {
     required this.onChangeMapStyle,
     required this.onChangeCameraMode,
     this.compact = false,
-    this.isExpanded = false,
-    this.onExpandMap,
   });
 
   final RouteTrack route;
@@ -81,8 +79,6 @@ class LiveRouteMapView extends StatefulWidget {
   final ValueChanged<LiveMapStyle> onChangeMapStyle;
   final ValueChanged<LiveMapCameraMode> onChangeCameraMode;
   final bool compact;
-  final bool isExpanded;
-  final VoidCallback? onExpandMap;
 
   @override
   State<LiveRouteMapView> createState() => _LiveRouteMapViewState();
@@ -218,9 +214,7 @@ class _LiveRouteMapViewState extends State<LiveRouteMapView>
 
     if (!_mapReady) return;
 
-    if (oldWidget.isExpanded != widget.isExpanded) {
-      _scheduleFullReset();
-    } else if (oldWidget.cameraMode != widget.cameraMode) {
+    if (oldWidget.cameraMode != widget.cameraMode) {
       _animateCameraToCurrentMode();
     } else if (!_rideAnimController.isAnimating &&
         !_cameraTransitionController.isAnimating &&
@@ -414,9 +408,7 @@ class _LiveRouteMapViewState extends State<LiveRouteMapView>
   Widget build(BuildContext context) {
     final isVector = widget.mapStyle == LiveMapStyle.vectorOnly;
     final isDarkTiles = widget.mapStyle == LiveMapStyle.darkStreets;
-    final safePadding = widget.isExpanded
-        ? MediaQuery.paddingOf(context)
-        : EdgeInsets.zero;
+    final safePadding = MediaQuery.paddingOf(context);
 
     return Stack(
       children: [
@@ -490,18 +482,6 @@ class _LiveRouteMapViewState extends State<LiveRouteMapView>
                 compact: widget.compact,
                 onTap: () => widget.onChangeMapStyle(widget.mapStyle.next),
               ),
-              if (widget.onExpandMap != null) ...[
-                const SizedBox(width: 6),
-                _MapOverlayIconButton(
-                  icon: widget.isExpanded
-                      ? Icons.close_fullscreen_rounded
-                      : Icons.open_in_full_rounded,
-                  tooltip:
-                      widget.isExpanded ? 'Recolher mapa' : 'Expandir mapa',
-                  compact: widget.compact,
-                  onTap: widget.onExpandMap!,
-                ),
-              ],
             ],
           ),
         ),
@@ -543,9 +523,7 @@ class _LiveRouteMapViewState extends State<LiveRouteMapView>
         onMapReady: () {
           _mapReady = true;
           _snapCameraOnReady();
-          if (widget.isExpanded) {
-            _scheduleFullReset();
-          }
+          _scheduleFullReset();
         },
         onMapEvent: _handleMapEvent,
       ),
@@ -782,56 +760,6 @@ class _MapOverlayPill extends StatelessWidget {
                 ),
               ),
             ],
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _MapOverlayIconButton extends StatelessWidget {
-  const _MapOverlayIconButton({
-    required this.icon,
-    required this.tooltip,
-    required this.compact,
-    required this.onTap,
-  });
-
-  final IconData icon;
-  final String tooltip;
-  final bool compact;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    return Tooltip(
-      message: tooltip,
-      child: Material(
-        color: Colors.transparent,
-        child: InkWell(
-          onTap: onTap,
-          borderRadius: BorderRadius.circular(999),
-          child: Container(
-            padding: EdgeInsets.all(compact ? 5.5 : 6.5),
-            decoration: BoxDecoration(
-              color: QueimaiTheme.background.withValues(alpha: 0.84),
-              borderRadius: BorderRadius.circular(999),
-              border: Border.all(
-                color: Colors.white.withValues(alpha: 0.16),
-              ),
-              boxShadow: [
-                BoxShadow(
-                  color: Colors.black.withValues(alpha: 0.35),
-                  blurRadius: 8,
-                  offset: const Offset(0, 2),
-                ),
-              ],
-            ),
-            child: Icon(
-              icon,
-              size: compact ? 14 : 15,
-              color: QueimaiTheme.textPrimary,
-            ),
           ),
         ),
       ),
