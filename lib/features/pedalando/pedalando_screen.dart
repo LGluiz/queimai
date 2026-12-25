@@ -86,11 +86,13 @@ class _PedalandoScreenState extends State<PedalandoScreen> {
 
   void _goToPage(int index) {
     _currentPage.value = index;
-    _pageController.animateToPage(
-      index,
-      duration: const Duration(milliseconds: 240),
-      curve: Curves.easeOutCubic,
-    );
+    if (_pageController.hasClients) {
+      _pageController.animateToPage(
+        index,
+        duration: const Duration(milliseconds: 240),
+        curve: Curves.easeOutCubic,
+      );
+    }
   }
 
   void _openConectar(BuildContext context) {
@@ -156,6 +158,7 @@ class _PedalandoScreenState extends State<PedalandoScreen> {
       listenable: _viewModel,
       builder: (context, _) {
         final isLocked = _viewModel.sessionState != RideSessionState.idle;
+        final isMapExpanded = hasRoute && _viewModel.isMapExpanded;
         final titleText = hasCombined
             ? '${_viewModel.activeRoute!.name} · ${_viewModel.activeWorkout!.name}'
             : (hasRoute
@@ -165,29 +168,38 @@ class _PedalandoScreenState extends State<PedalandoScreen> {
                         : 'Pedalando'));
 
         return PopScope(
-          canPop: !isLocked,
+          canPop: !isLocked && !isMapExpanded,
+          onPopInvokedWithResult: (didPop, _) {
+            if (!didPop && isMapExpanded) {
+              _viewModel.setMapExpanded(false);
+            }
+          },
           child: Scaffold(
-            appBar: AppBar(
-              toolbarHeight: isShortLandscape ? 42 : 52,
-              automaticallyImplyLeading: !isLocked,
-              title: Text(
-                titleText,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: isShortLandscape ? 16 : 18.5,
-                  fontWeight: FontWeight.w800,
-                ),
-              ),
-              actions: [
-                IconButton(
-                  tooltip: 'Configurações e sensores',
-                  onPressed: () => _openConectar(context),
-                  icon: const Icon(Icons.settings_rounded),
-                ),
-              ],
-            ),
-            body: LayoutBuilder(
+            appBar: isMapExpanded
+                ? null
+                : AppBar(
+                    toolbarHeight: isShortLandscape ? 42 : 52,
+                    automaticallyImplyLeading: !isLocked,
+                    title: Text(
+                      titleText,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: isShortLandscape ? 16 : 18.5,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                    actions: [
+                      IconButton(
+                        tooltip: 'Configurações e sensores',
+                        onPressed: () => _openConectar(context),
+                        icon: const Icon(Icons.settings_rounded),
+                      ),
+                    ],
+                  ),
+            body: isMapExpanded
+                ? _buildFullscreenMapBody()
+                : LayoutBuilder(
               builder: (context, constraints) {
                 final isWideLandscape =
                     constraints.maxWidth >= 700 &&
@@ -282,6 +294,22 @@ class _PedalandoScreenState extends State<PedalandoScreen> {
     );
   }
 
+  Widget _buildFullscreenMapBody() {
+    final route = _viewModel.activeRoute!;
+    final pos = _viewModel.routePosition ?? route.positionAt(0);
+    return LiveRouteMapView(
+      route: route,
+      position: pos,
+      loopRoute: _viewModel.loopRoute,
+      mapStyle: _viewModel.mapStyle,
+      cameraMode: _viewModel.mapCameraMode,
+      onChangeMapStyle: _viewModel.setMapStyle,
+      onChangeCameraMode: _viewModel.setMapCameraMode,
+      isExpanded: true,
+      onExpandMap: _viewModel.toggleMapExpanded,
+    );
+  }
+
   // ---------------------------------------------------------------------------
   // LANDSCAPE / TABLET DASHBOARDS
   // ---------------------------------------------------------------------------
@@ -347,6 +375,7 @@ class _PedalandoScreenState extends State<PedalandoScreen> {
                         cameraMode: _viewModel.mapCameraMode,
                         onChangeMapStyle: _viewModel.setMapStyle,
                         onChangeCameraMode: _viewModel.setMapCameraMode,
+                        onExpandMap: _viewModel.toggleMapExpanded,
                         compact: isCompactHeight,
                       ),
                     ),
@@ -611,6 +640,7 @@ class _PedalandoScreenState extends State<PedalandoScreen> {
                         cameraMode: _viewModel.mapCameraMode,
                         onChangeMapStyle: _viewModel.setMapStyle,
                         onChangeCameraMode: _viewModel.setMapCameraMode,
+                        onExpandMap: _viewModel.toggleMapExpanded,
                         compact: isCompactHeight,
                       ),
                     ),
@@ -1466,6 +1496,7 @@ class _PedalandoScreenState extends State<PedalandoScreen> {
                   cameraMode: _viewModel.mapCameraMode,
                   onChangeMapStyle: _viewModel.setMapStyle,
                   onChangeCameraMode: _viewModel.setMapCameraMode,
+                  onExpandMap: _viewModel.toggleMapExpanded,
                   compact: false,
                 ),
               ),
@@ -2032,6 +2063,7 @@ class _HeroRouteMapCard extends StatelessWidget {
     required this.cameraMode,
     required this.onChangeMapStyle,
     required this.onChangeCameraMode,
+    this.onExpandMap,
     required this.compact,
   });
 
@@ -2045,6 +2077,7 @@ class _HeroRouteMapCard extends StatelessWidget {
   final LiveMapCameraMode cameraMode;
   final ValueChanged<LiveMapStyle> onChangeMapStyle;
   final ValueChanged<LiveMapCameraMode> onChangeCameraMode;
+  final VoidCallback? onExpandMap;
   final bool compact;
 
   @override
@@ -2077,6 +2110,7 @@ class _HeroRouteMapCard extends StatelessWidget {
                     cameraMode: cameraMode,
                     onChangeMapStyle: onChangeMapStyle,
                     onChangeCameraMode: onChangeCameraMode,
+                    onExpandMap: onExpandMap,
                     compact: compact,
                   ),
                 ),

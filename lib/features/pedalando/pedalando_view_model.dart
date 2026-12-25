@@ -109,6 +109,7 @@ class PedalandoViewModel extends ChangeNotifier {
 
   LiveMapStyle _mapStyle = LiveMapStyle.darkStreets;
   LiveMapCameraMode _mapCameraMode = LiveMapCameraMode.fitRoute;
+  bool _isMapExpanded = false;
 
   double _smoothedGradePercent = 0.0;
   int _lastLapNumber = 1;
@@ -167,6 +168,7 @@ class PedalandoViewModel extends ChangeNotifier {
   double get workoutBiasScale => _workoutBiasScale;
   LiveMapStyle get mapStyle => _mapStyle;
   LiveMapCameraMode get mapCameraMode => _mapCameraMode;
+  bool get isMapExpanded => _isMapExpanded;
 
   void setMapStyle(LiveMapStyle style) {
     if (_mapStyle == style) return;
@@ -177,6 +179,17 @@ class PedalandoViewModel extends ChangeNotifier {
   void setMapCameraMode(LiveMapCameraMode mode) {
     if (_mapCameraMode == mode) return;
     _mapCameraMode = mode;
+    notifyListeners();
+  }
+
+  void setMapExpanded(bool expanded) {
+    if (_isMapExpanded == expanded) return;
+    _isMapExpanded = expanded;
+    notifyListeners();
+  }
+
+  void toggleMapExpanded() {
+    _isMapExpanded = !_isMapExpanded;
     notifyListeners();
   }
 
