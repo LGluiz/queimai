@@ -3,6 +3,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:queimai/core/ble/ble_manager.dart';
 import 'package:queimai/core/models/perfil.dart';
 import 'package:queimai/core/models/route_track.dart';
+import 'package:queimai/core/models/workout_plan.dart';
 import 'package:queimai/core/routes/sample_routes.dart';
 import 'package:queimai/core/storage/perfil_store.dart';
 import 'package:queimai/core/storage/treino_history_store.dart';
@@ -163,6 +164,56 @@ void main() {
       bleClimb.stopSimulator();
       bleDescent.stopSimulator();
     });
+
+    test('finishing a structured workout automatically switches to free mode and releases ERG', () async {
+      final ble = BleManager(enableDesktopAnt: false);
+      ble.startSimulator(basePowerW: 200);
+      addTearDown(ble.dispose);
+
+      const shortWorkout = WorkoutPlan(
+        id: 'short_test',
+        name: 'Treino Curto',
+        description: 'Teste de finalização',
+        sourceFormat: 'TEST',
+        blocks: [
+          WorkoutBlock(
+            label: 'Bloco 1',
+            durationSeconds: 2,
+            startFtpFraction: 0.9,
+          ),
+        ],
+      );
+
+      final vm = PedalandoViewModel(
+        bleManager: ble,
+        perfil: const Perfil(pesoKg: 75, ftpW: 200),
+        activeRoute: SampleRoutes.serraDemo(),
+        activeWorkout: shortWorkout,
+        enableWakelock: false,
+      );
+      addTearDown(vm.dispose);
+
+      vm.startOrResume();
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(vm.controlMode, RideControlMode.ergWorkout);
+      expect(ble.ergEnabled, isTrue);
+
+      // Wait for the 2-second workout to finish naturally while pedaling
+      await Future<void>.delayed(const Duration(milliseconds: 2400));
+
+      expect(vm.workoutProgress?.finished, isTrue);
+      expect(vm.controlMode, RideControlMode.free);
+      expect(ble.ergEnabled, isFalse);
+      expect(ble.controlMode, TrainerControlMode.none);
+      expect(vm.sessionState, RideSessionState.riding);
+
+      // Re-selecting ergWorkout after completion must not re-lock ERG
+      vm.setRideControlMode(RideControlMode.ergWorkout);
+      expect(vm.controlMode, RideControlMode.free);
+      expect(ble.ergEnabled, isFalse);
+
+      ble.stopSimulator();
+    });
   });
 
   testWidgets(
@@ -293,6 +344,103 @@ void main() {
       await tester.pageBack();
       await tester.pumpAndSettle();
       expect(ble.ergEnabled, isFalse);
+    },
+  );
+
+  testWidgets(
+    'Fullscreen expanded map displays floating centered telemetry, workout HUD, and ride controls without overflow',
+    (tester) async {
+      tester.view.devicePixelRatio = 2.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final ble = BleManager(enableDesktopAnt: false);
+      final history = TreinoHistoryStore();
+      final perfil = PerfilStore();
+      addTearDown(ble.dispose);
+      addTearDown(history.dispose);
+      addTearDown(perfil.dispose);
+
+      // 1. Route-only mode in portrait & landscape
+      for (final size in const [
+        Size(390 * 2, 844 * 2),
+        Size(844 * 2, 390 * 2),
+      ]) {
+        tester.view.physicalSize = size;
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: QueimaiTheme.dark(),
+            home: PedalandoScreen(
+              key: ValueKey('route_fs_$size'),
+              bleManager: ble,
+              historyStore: history,
+              perfilStore: perfil,
+              activeRoute: SampleRoutes.serraDemo(),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.byTooltip('Expandir mapa'));
+        await tester.pumpAndSettle();
+
+        expect(find.byTooltip('Recolher mapa'), findsOneWidget);
+        expect(find.text('POTÊNCIA'), findsOneWidget);
+        expect(find.text('INCLIN.'), findsOneWidget);
+        expect(find.text('CALORIAS'), findsOneWidget);
+        expect(find.text('VELOC.'), findsOneWidget);
+        expect(find.text('CADÊNCIA'), findsOneWidget);
+        expect(find.text('BATIMENTO'), findsOneWidget);
+        expect(find.text('TEMPO'), findsOneWidget);
+        expect(find.text('Altimetria'), findsOneWidget);
+        expect(find.text('Iniciar treino'), findsOneWidget);
+
+        await tester.tap(find.byTooltip('Recolher mapa'));
+        await tester.pumpAndSettle();
+        expect(find.byTooltip('Expandir mapa'), findsOneWidget);
+      }
+
+      // 2. Combined Route + Workout mode in portrait, short landscape & tablet
+      for (final size in const [
+        Size(390 * 2, 844 * 2),
+        Size(844 * 2, 390 * 2),
+        Size(1180 * 2, 820 * 2),
+      ]) {
+        tester.view.physicalSize = size;
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: QueimaiTheme.dark(),
+            home: PedalandoScreen(
+              key: ValueKey('combined_fs_$size'),
+              bleManager: ble,
+              historyStore: history,
+              perfilStore: perfil,
+              activeRoute: SampleRoutes.serraDemo(),
+              activeWorkout: SampleWorkouts.tirosZ4OitoVezes(),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.byTooltip('Expandir mapa'));
+        await tester.pumpAndSettle();
+
+        expect(find.byTooltip('Recolher mapa'), findsOneWidget);
+        expect(find.text('POTÊNCIA'), findsOneWidget);
+        expect(find.text('INCLIN.'), findsOneWidget);
+        expect(find.text('CALORIAS'), findsOneWidget);
+        expect(find.text('VELOC.'), findsOneWidget);
+        expect(find.text('CADÊNCIA'), findsOneWidget);
+        expect(find.text('BATIMENTO'), findsOneWidget);
+        expect(find.text('TEMPO'), findsOneWidget);
+        expect(find.text('Treino ERG'), findsOneWidget);
+        expect(find.text('Pular bloco'), findsOneWidget);
+        expect(find.text('Iniciar treino'), findsOneWidget);
+
+        await tester.tap(find.byTooltip('Recolher mapa'));
+        await tester.pumpAndSettle();
+        expect(find.byTooltip('Expandir mapa'), findsOneWidget);
+      }
     },
   );
 }

@@ -198,7 +198,7 @@ class _PedalandoScreenState extends State<PedalandoScreen> {
                     ],
                   ),
             body: isMapExpanded
-                ? _buildFullscreenMapBody()
+                ? _buildFullscreenMapBody(context)
                 : LayoutBuilder(
               builder: (context, constraints) {
                 final isWideLandscape =
@@ -294,19 +294,221 @@ class _PedalandoScreenState extends State<PedalandoScreen> {
     );
   }
 
-  Widget _buildFullscreenMapBody() {
+  Widget _buildFullscreenMapBody(BuildContext context) {
     final route = _viewModel.activeRoute!;
     final pos = _viewModel.routePosition ?? route.positionAt(0);
-    return LiveRouteMapView(
-      route: route,
-      position: pos,
-      loopRoute: _viewModel.loopRoute,
-      mapStyle: _viewModel.mapStyle,
-      cameraMode: _viewModel.mapCameraMode,
-      onChangeMapStyle: _viewModel.setMapStyle,
-      onChangeCameraMode: _viewModel.setMapCameraMode,
-      isExpanded: true,
-      onExpandMap: _viewModel.toggleMapExpanded,
+    final hasWorkout = _viewModel.hasActiveWorkout;
+    final workout = _viewModel.activeWorkout;
+    final workoutProgress = _viewModel.workoutProgress;
+    final ble = _viewModel.bleManager;
+    final powerColor = QueimaiTheme.colorForPowerZone(
+      _viewModel.currentPowerZone,
+    );
+    final hrZone = _viewModel.currentHeartRateZone;
+    final hrColor = QueimaiTheme.colorForHeartRateZone(hrZone);
+    final grade = _viewModel.rawRouteGradePercent;
+    final gradeColor = _gradeColor(grade);
+    final isManualErg = _viewModel.controlMode == RideControlMode.ergManual;
+    final isWorkoutControl =
+        _viewModel.controlMode == RideControlMode.ergWorkout;
+    final isFreeControl = _viewModel.controlMode == RideControlMode.free;
+    final safePadding = MediaQuery.paddingOf(context);
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final isShort = constraints.maxHeight < 520;
+        final isUltraShort = constraints.maxHeight < 430;
+        final isWide = constraints.maxWidth >= 660;
+
+        final ftpW = _viewModel.perfil.ftpW;
+        final nextBlock = workoutProgress?.nextBlock;
+        final nextWatts = nextBlock?.targetWattsAt(
+          progressInBlock: 0.0,
+          ftpW: ftpW,
+          biasScale: _viewModel.workoutBiasScale,
+        );
+        final biasPct = (_viewModel.workoutBiasScale * 100).round();
+
+        return Stack(
+          children: [
+            Positioned.fill(
+              child: LiveRouteMapView(
+                route: route,
+                position: pos,
+                loopRoute: _viewModel.loopRoute,
+                mapStyle: _viewModel.mapStyle,
+                cameraMode: _viewModel.mapCameraMode,
+                onChangeMapStyle: _viewModel.setMapStyle,
+                onChangeCameraMode: _viewModel.setMapCameraMode,
+                isExpanded: true,
+                onExpandMap: _viewModel.toggleMapExpanded,
+              ),
+            ),
+            // Top centered floating telemetry + optional structured workout HUD
+            Positioned(
+              top: safePadding.top + (isShort ? 4 : 8),
+              left: 10 + safePadding.left,
+              right: 10 + safePadding.right,
+              child: Align(
+                alignment: Alignment.topCenter,
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 900),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      _FullscreenTelemetryHud(
+                        route: route,
+                        position: pos,
+                        loopRoute: _viewModel.loopRoute,
+                        powerW: _viewModel.currentPowerW,
+                        ftpPercent: _viewModel.ftpPercent,
+                        powerColor: powerColor,
+                        gradePercent: grade,
+                        gradeColor: gradeColor,
+                        kcal: _viewModel.totalKcal,
+                        speedKmh: _viewModel.currentSpeedKmh,
+                        cadenceRpm: _viewModel.currentCadenceRpm.round(),
+                        heartRateBpm: _viewModel.currentHeartRateBpm,
+                        heartRateColor: _viewModel.currentHeartRateBpm != null
+                            ? hrColor
+                            : null,
+                        activeSeconds: _viewModel.activeSeconds,
+                        isWide: isWide,
+                        compact: isShort,
+                        onOpenSettings: () => _openConectar(context),
+                      ),
+                      if (hasWorkout &&
+                          workout != null &&
+                          workoutProgress != null) ...[
+                        SizedBox(height: isShort ? 4 : 6),
+                        _FullscreenWorkoutHud(
+                          workout: workout,
+                          progress: workoutProgress,
+                          ftpW: ftpW,
+                          biasScale: _viewModel.workoutBiasScale,
+                          biasPct: biasPct,
+                          currentCadenceRpm: _viewModel.currentCadenceRpm,
+                          nextBlock: nextBlock,
+                          nextWatts: nextWatts,
+                          isWorkoutControl: isWorkoutControl,
+                          isFreeMode: isFreeControl,
+                          difficultyScale: _viewModel.gradeDifficultyScale,
+                          isWide: isWide,
+                          compact: isShort,
+                          onSelectWorkoutErg: () =>
+                              _viewModel.setRideControlMode(
+                                RideControlMode.ergWorkout,
+                              ),
+                          onSelectElevation: () =>
+                              _viewModel.setRideControlMode(
+                                RideControlMode.routeSimulation,
+                              ),
+                          onCycleDifficulty: _cycleDifficultyScale,
+                          onDecreaseBias: () =>
+                              _viewModel.adjustWorkoutBias(-0.05),
+                          onIncreaseBias: () =>
+                              _viewModel.adjustWorkoutBias(0.05),
+                          onSkipBlock: _viewModel.skipWorkoutBlock,
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              ),
+            ),
+            // Bottom centered floating elevation + mode + ride action controls
+            // Positioned cleanly above LiveRouteMapView's bottom overlay buttons.
+            Positioned(
+              left: 10 + safePadding.left,
+              right: 10 + safePadding.right,
+              bottom: safePadding.bottom + 48,
+              child: Align(
+                alignment: Alignment.bottomCenter,
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 660),
+                  child: Container(
+                    padding: EdgeInsets.all(isShort ? 6 : 8),
+                    decoration: BoxDecoration(
+                      color: QueimaiTheme.background.withValues(alpha: 0.86),
+                      borderRadius: BorderRadius.circular(16),
+                      border: Border.all(
+                        color: Colors.white.withValues(alpha: 0.14),
+                      ),
+                      boxShadow: [
+                        BoxShadow(
+                          color: Colors.black.withValues(alpha: 0.42),
+                          blurRadius: 14,
+                          offset: const Offset(0, 4),
+                        ),
+                      ],
+                    ),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        if (!(isUltraShort && hasWorkout)) ...[
+                          Container(
+                            height: isShort ? 26 : 36,
+                            padding: const EdgeInsets.fromLTRB(6, 3, 6, 2),
+                            decoration: BoxDecoration(
+                              color: QueimaiTheme.surface.withValues(
+                                alpha: 0.85,
+                              ),
+                              borderRadius: BorderRadius.circular(10),
+                              border: Border.all(color: QueimaiTheme.border),
+                            ),
+                            child: RouteElevationCanvas(
+                              route: route,
+                              position: pos,
+                            ),
+                          ),
+                          SizedBox(height: isShort ? 5 : 6),
+                        ],
+                        if (!hasWorkout) ...[
+                          _RouteLiveControlBar(
+                            isErgMode: isManualErg,
+                            manualErgTargetW: _viewModel.manualErgTargetW,
+                            difficultyScale: _viewModel.gradeDifficultyScale,
+                            onSelectElevation: () =>
+                                _viewModel.setRideControlMode(
+                                  RideControlMode.routeSimulation,
+                                ),
+                            onSelectErg: () => _viewModel.setRideControlMode(
+                              RideControlMode.ergManual,
+                            ),
+                            onCycleDifficulty: _cycleDifficultyScale,
+                            onAdjustErg: _viewModel.adjustManualErgPower,
+                            compact: true,
+                          ),
+                          SizedBox(height: isShort ? 5 : 6),
+                        ],
+                        if (ble.isSimulatorActive &&
+                            !isManualErg &&
+                            !hasWorkout &&
+                            !isShort) ...[
+                          _SimulatorControlsCard(
+                            bleManager: ble,
+                            compact: true,
+                          ),
+                          const SizedBox(height: 6),
+                        ],
+                        _RideActionBar(
+                          state: _viewModel.sessionState,
+                          onStartOrResume: _viewModel.startOrResume,
+                          onPause: _viewModel.pause,
+                          onFinish: () => _finishRide(context),
+                          height: isShort ? 38 : 44,
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ],
+        );
+      },
     );
   }
 
@@ -342,6 +544,7 @@ class _PedalandoScreenState extends State<PedalandoScreen> {
     final isCompactHeight = constraints.maxHeight < 500;
     final isWorkoutControl =
         _viewModel.controlMode == RideControlMode.ergWorkout;
+    final isFreeControl = _viewModel.controlMode == RideControlMode.free;
 
     return Center(
       child: ConstrainedBox(
@@ -460,6 +663,7 @@ class _PedalandoScreenState extends State<PedalandoScreen> {
                             // Quick mode switch: ERG Workout vs Altimetria
                             _CombinedModeSwitchBar(
                               isWorkoutControl: isWorkoutControl,
+                              isFreeMode: isFreeControl,
                               difficultyScale: _viewModel.gradeDifficultyScale,
                               onSelectWorkoutErg: () =>
                                   _viewModel.setRideControlMode(
@@ -489,17 +693,27 @@ class _PedalandoScreenState extends State<PedalandoScreen> {
                                   child: _CompactHeroMetricTile(
                                     label: isWorkoutControl
                                         ? 'ALVO ERG'
-                                        : 'INCLINAÇÃO',
+                                        : (isFreeControl
+                                              ? 'MODO'
+                                              : 'INCLINAÇÃO'),
                                     value: isWorkoutControl
                                         ? '${progress.targetWatts}'
-                                        : '${grade >= 0 ? '+' : ''}${grade.toStringAsFixed(1)}',
-                                    unit: isWorkoutControl ? 'W' : '%',
+                                        : (isFreeControl
+                                              ? 'Livre'
+                                              : '${grade >= 0 ? '+' : ''}${grade.toStringAsFixed(1)}'),
+                                    unit: isWorkoutControl
+                                        ? 'W'
+                                        : (isFreeControl ? '' : '%'),
                                     subtitle: isWorkoutControl
                                         ? 'Incl. ${grade >= 0 ? '+' : ''}${grade.toStringAsFixed(1)}%'
-                                        : 'Alvo ${progress.targetWatts} W',
+                                        : (isFreeControl
+                                              ? 'Treino concluído · solto'
+                                              : 'Alvo ${progress.targetWatts} W'),
                                     accentColor: isWorkoutControl
                                         ? zoneColor
-                                        : gradeColor,
+                                        : (isFreeControl
+                                              ? QueimaiTheme.success
+                                              : gradeColor),
                                     valueFontSize: isCompactHeight ? 30 : 38,
                                   ),
                                 ),
@@ -942,11 +1156,19 @@ class _PedalandoScreenState extends State<PedalandoScreen> {
                                 const SizedBox(width: 8),
                                 Expanded(
                                   child: _CompactHeroMetricTile(
-                                    label: 'ALVO ERG',
-                                    value: '${progress.targetWatts}',
-                                    unit: 'W',
-                                    subtitle: progress.targetZone.code,
-                                    accentColor: zoneColor,
+                                    label: progress.finished
+                                        ? 'MODO'
+                                        : 'ALVO ERG',
+                                    value: progress.finished
+                                        ? 'Livre'
+                                        : '${progress.targetWatts}',
+                                    unit: progress.finished ? '' : 'W',
+                                    subtitle: progress.finished
+                                        ? 'Treino concluído'
+                                        : progress.targetZone.code,
+                                    accentColor: progress.finished
+                                        ? QueimaiTheme.success
+                                        : zoneColor,
                                     valueFontSize: isCompactHeight ? 34 : 44,
                                   ),
                                 ),
@@ -1301,9 +1523,13 @@ class _PedalandoScreenState extends State<PedalandoScreen> {
                   const SizedBox(width: 6),
                   Expanded(
                     child: _CompactMetricChip(
-                      label: 'ALVO ERG',
-                      value: '${progress.targetWatts} W',
-                      accentColor: zoneColor,
+                      label: progress.finished ? 'MODO' : 'ALVO ERG',
+                      value: progress.finished
+                          ? 'Livre'
+                          : '${progress.targetWatts} W',
+                      accentColor: progress.finished
+                          ? QueimaiTheme.success
+                          : zoneColor,
                     ),
                   ),
                   const SizedBox(width: 6),
@@ -1464,6 +1690,7 @@ class _PedalandoScreenState extends State<PedalandoScreen> {
                   totalBlocks: _viewModel.activeWorkout!.blocks.length,
                   isWorkoutControl:
                       _viewModel.controlMode == RideControlMode.ergWorkout,
+                  isFreeMode: _viewModel.controlMode == RideControlMode.free,
                   onTapWorkout: () => _goToPage(1),
                 ),
                 const SizedBox(height: 6),
@@ -1834,6 +2061,7 @@ class _RouteLiveControlBar extends StatelessWidget {
 class _CombinedModeSwitchBar extends StatelessWidget {
   const _CombinedModeSwitchBar({
     required this.isWorkoutControl,
+    this.isFreeMode = false,
     required this.difficultyScale,
     required this.onSelectWorkoutErg,
     required this.onSelectElevation,
@@ -1841,6 +2069,7 @@ class _CombinedModeSwitchBar extends StatelessWidget {
   });
 
   final bool isWorkoutControl;
+  final bool isFreeMode;
   final double difficultyScale;
   final VoidCallback onSelectWorkoutErg;
   final VoidCallback onSelectElevation;
@@ -1849,12 +2078,17 @@ class _CombinedModeSwitchBar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scalePct = (difficultyScale * 100).round();
+    final isElevation = !isWorkoutControl && !isFreeMode;
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
       decoration: BoxDecoration(
         color: QueimaiTheme.surface,
         borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: QueimaiTheme.border),
+        border: Border.all(
+          color: isFreeMode
+              ? QueimaiTheme.success.withValues(alpha: 0.45)
+              : QueimaiTheme.border,
+        ),
       ),
       child: Row(
         children: [
@@ -1866,44 +2100,55 @@ class _CombinedModeSwitchBar extends StatelessWidget {
           const SizedBox(width: 4),
           _InlineModePill(
             label: 'Altimetria',
-            selected: !isWorkoutControl,
+            selected: isElevation,
             onTap: onSelectElevation,
           ),
           const SizedBox(width: 6),
           Expanded(
             child: Align(
               alignment: Alignment.centerRight,
-              child: !isWorkoutControl
-                  ? InkWell(
-                      onTap: onCycleDifficulty,
-                      borderRadius: BorderRadius.circular(8),
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 6,
-                          vertical: 4,
-                        ),
-                        child: Text(
-                          'Subidas $scalePct%',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                            color: QueimaiTheme.textSecondary,
-                            fontSize: 11.5,
-                            fontWeight: FontWeight.w700,
-                          ),
-                        ),
-                      ),
-                    )
-                  : const Text(
-                      'Física real',
+              child: isFreeMode
+                  ? const Text(
+                      'Modo livre',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
-                        color: QueimaiTheme.textSecondary,
-                        fontSize: 11,
-                        fontWeight: FontWeight.w600,
+                        color: QueimaiTheme.success,
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w800,
                       ),
-                    ),
+                    )
+                  : isElevation
+                      ? InkWell(
+                          onTap: onCycleDifficulty,
+                          borderRadius: BorderRadius.circular(8),
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 6,
+                              vertical: 4,
+                            ),
+                            child: Text(
+                              'Subidas $scalePct%',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                color: QueimaiTheme.textSecondary,
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ),
+                        )
+                      : const Text(
+                          'Física real',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: QueimaiTheme.textSecondary,
+                            fontSize: 11,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
             ),
           ),
         ],
@@ -1964,17 +2209,24 @@ class _MiniWorkoutHudStrip extends StatelessWidget {
     required this.progress,
     required this.totalBlocks,
     required this.isWorkoutControl,
+    this.isFreeMode = false,
     required this.onTapWorkout,
   });
 
   final WorkoutProgress progress;
   final int totalBlocks;
   final bool isWorkoutControl;
+  final bool isFreeMode;
   final VoidCallback onTapWorkout;
 
   @override
   Widget build(BuildContext context) {
-    final zoneColor = QueimaiTheme.colorForPowerZone(progress.targetZone);
+    final zoneColor = progress.finished && isFreeMode
+        ? QueimaiTheme.success
+        : QueimaiTheme.colorForPowerZone(progress.targetZone);
+    final chipLabel = progress.finished && isFreeMode
+        ? 'MODO LIVRE'
+        : (isWorkoutControl ? 'ERG ${progress.targetWatts} W' : 'SIM');
     return Material(
       color: QueimaiTheme.surface,
       borderRadius: BorderRadius.circular(13),
@@ -1993,7 +2245,7 @@ class _MiniWorkoutHudStrip extends StatelessWidget {
           child: Row(
             children: [
               StatusChip(
-                label: isWorkoutControl ? 'ERG ${progress.targetWatts} W' : 'SIM',
+                label: chipLabel,
                 color: zoneColor,
               ),
               const SizedBox(width: 8),
@@ -2003,7 +2255,7 @@ class _MiniWorkoutHudStrip extends StatelessWidget {
                   children: [
                     Text(
                       progress.finished
-                          ? 'Treino concluído!'
+                          ? 'Treino concluído · Modo livre'
                           : progress.block.label,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
@@ -2288,7 +2540,7 @@ class _WorkoutIntervalBanner extends StatelessWidget {
               Expanded(
                 child: Text(
                   progress.finished
-                      ? 'Treino concluído!'
+                      ? 'Treino concluído · Modo livre'
                       : progress.block.label,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
@@ -2299,7 +2551,7 @@ class _WorkoutIntervalBanner extends StatelessWidget {
                 ),
               ),
               const SizedBox(width: 6),
-              if (targetCad != null) ...[
+              if (!progress.finished && targetCad != null) ...[
                 StatusChip(
                   label: cadHint,
                   color: cadColor,
@@ -2308,10 +2560,12 @@ class _WorkoutIntervalBanner extends StatelessWidget {
                 const SizedBox(width: 5),
               ],
               StatusChip(
-                label: targetCad != null && compact
-                    ? progress.targetZone.code
-                    : '${progress.targetZone.code} · ${progress.targetZone.label}',
-                color: zoneColor,
+                label: progress.finished
+                    ? 'Modo livre'
+                    : (targetCad != null && compact
+                          ? progress.targetZone.code
+                          : '${progress.targetZone.code} · ${progress.targetZone.label}'),
+                color: progress.finished ? QueimaiTheme.success : zoneColor,
               ),
             ],
           ),
@@ -3235,6 +3489,557 @@ class _RideActionBar extends StatelessWidget {
           ),
         ],
       ],
+    );
+  }
+}
+
+/// Centered floating telemetry HUD shown over the fullscreen map.
+/// Displays Power, Grade, Calories, Speed, Cadence, Heart Rate, Time, and
+/// live route progress without blocking the central map area.
+class _FullscreenTelemetryHud extends StatelessWidget {
+  const _FullscreenTelemetryHud({
+    required this.route,
+    required this.position,
+    required this.loopRoute,
+    required this.powerW,
+    required this.ftpPercent,
+    required this.powerColor,
+    required this.gradePercent,
+    required this.gradeColor,
+    required this.kcal,
+    required this.speedKmh,
+    required this.cadenceRpm,
+    required this.heartRateBpm,
+    required this.heartRateColor,
+    required this.activeSeconds,
+    required this.isWide,
+    required this.compact,
+    required this.onOpenSettings,
+  });
+
+  final RouteTrack route;
+  final RoutePosition position;
+  final bool loopRoute;
+  final int powerW;
+  final int ftpPercent;
+  final Color powerColor;
+  final double gradePercent;
+  final Color gradeColor;
+  final double kcal;
+  final double speedKmh;
+  final int cadenceRpm;
+  final int? heartRateBpm;
+  final Color? heartRateColor;
+  final int activeSeconds;
+  final bool isWide;
+  final bool compact;
+  final VoidCallback onOpenSettings;
+
+  @override
+  Widget build(BuildContext context) {
+    final completedPct = (position.progress * 100.0).clamp(0.0, 100.0);
+    final remainingKm = ((route.totalDistanceM - position.distanceM) / 1000.0)
+        .clamp(0.0, 9999.0);
+
+    final powerTile = _FloatingHudMetric(
+      label: 'POTÊNCIA',
+      value: '$powerW',
+      unit: 'W',
+      accentColor: powerColor,
+      compact: compact,
+    );
+    final gradeTile = _FloatingHudMetric(
+      label: 'INCLIN.',
+      value: '${gradePercent >= 0 ? '+' : ''}${gradePercent.toStringAsFixed(1)}',
+      unit: '%',
+      accentColor: gradeColor,
+      compact: compact,
+    );
+    final kcalTile = _FloatingHudMetric(
+      label: 'CALORIAS',
+      value: '${kcal.round()}',
+      unit: 'kcal',
+      accentColor: QueimaiTheme.primarySoft,
+      compact: compact,
+    );
+    final speedTile = _FloatingHudMetric(
+      label: 'VELOC.',
+      value: speedKmh.toStringAsFixed(1),
+      unit: 'km/h',
+      compact: compact,
+    );
+    final cadenceTile = _FloatingHudMetric(
+      label: 'CADÊNCIA',
+      value: '$cadenceRpm',
+      unit: 'rpm',
+      compact: compact,
+    );
+    final hrTile = _FloatingHudMetric(
+      label: 'BATIMENTO',
+      value: heartRateBpm?.toString() ?? '--',
+      unit: 'bpm',
+      accentColor: heartRateColor,
+      compact: compact,
+    );
+    final timeTile = _FloatingHudMetric(
+      label: 'TEMPO',
+      value: PedalandoViewModel.formatDuration(activeSeconds),
+      compact: compact,
+    );
+
+    return Container(
+      padding: EdgeInsets.fromLTRB(
+        10,
+        compact ? 6 : 8,
+        10,
+        compact ? 6 : 8,
+      ),
+      decoration: BoxDecoration(
+        color: QueimaiTheme.background.withValues(alpha: 0.86),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: Colors.white.withValues(alpha: 0.14)),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.42),
+            blurRadius: 14,
+            offset: const Offset(0, 4),
+          ),
+        ],
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          // Header strip: Route progress + % FTP + Settings shortcut
+          Row(
+            children: [
+              StatusChip(
+                label: loopRoute
+                    ? 'Volta ${position.lapNumber} · ${completedPct.toStringAsFixed(0)}%'
+                    : '${completedPct.toStringAsFixed(0)}%',
+                color: QueimaiTheme.primary,
+                icon: loopRoute
+                    ? Icons.loop_rounded
+                    : Icons.my_location_rounded,
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  position.finished
+                      ? '${route.name} · Concluída!'
+                      : '${(position.distanceM / 1000.0).toStringAsFixed(2)} / ${route.totalDistanceKm.toStringAsFixed(1)} km · Faltam ${remainingKm.toStringAsFixed(1)} km · $ftpPercent% FTP',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    color: QueimaiTheme.textSecondary,
+                    fontSize: 11,
+                    fontWeight: FontWeight.w700,
+                    fontFeatures: QueimaiTheme.tabularFigures,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 4),
+              Tooltip(
+                message: 'Configurações e sensores',
+                child: InkWell(
+                  onTap: onOpenSettings,
+                  borderRadius: BorderRadius.circular(999),
+                  child: const Padding(
+                    padding: EdgeInsets.all(4),
+                    child: Icon(
+                      Icons.settings_rounded,
+                      size: 16,
+                      color: QueimaiTheme.textSecondary,
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          SizedBox(height: compact ? 5 : 7),
+          if (isWide)
+            Row(
+              children: [
+                Expanded(child: powerTile),
+                const _HudVerticalDivider(),
+                Expanded(child: gradeTile),
+                const _HudVerticalDivider(),
+                Expanded(child: kcalTile),
+                const _HudVerticalDivider(),
+                Expanded(child: speedTile),
+                const _HudVerticalDivider(),
+                Expanded(child: cadenceTile),
+                const _HudVerticalDivider(),
+                Expanded(child: hrTile),
+                const _HudVerticalDivider(),
+                Expanded(child: timeTile),
+              ],
+            )
+          else ...[
+            Row(
+              children: [
+                Expanded(child: powerTile),
+                const _HudVerticalDivider(),
+                Expanded(child: gradeTile),
+                const _HudVerticalDivider(),
+                Expanded(child: speedTile),
+                const _HudVerticalDivider(),
+                Expanded(child: cadenceTile),
+              ],
+            ),
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 4),
+              child: Divider(
+                height: 1,
+                color: Colors.white.withValues(alpha: 0.09),
+              ),
+            ),
+            Row(
+              children: [
+                Expanded(child: kcalTile),
+                const _HudVerticalDivider(),
+                Expanded(child: hrTile),
+                const _HudVerticalDivider(),
+                Expanded(child: timeTile),
+              ],
+            ),
+          ],
+          SizedBox(height: compact ? 5 : 6),
+          ClipRRect(
+            borderRadius: BorderRadius.circular(999),
+            child: LinearProgressIndicator(
+              value: completedPct / 100.0,
+              minHeight: 3,
+              backgroundColor: const Color(0xFF282E3E),
+              color: QueimaiTheme.primary,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _FloatingHudMetric extends StatelessWidget {
+  const _FloatingHudMetric({
+    required this.label,
+    required this.value,
+    this.unit,
+    this.accentColor,
+    required this.compact,
+  });
+
+  final String label;
+  final String value;
+  final String? unit;
+  final Color? accentColor;
+  final bool compact;
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.center,
+      children: [
+        Text(
+          label,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: const TextStyle(
+            color: QueimaiTheme.textSecondary,
+            fontSize: 8.5,
+            fontWeight: FontWeight.w700,
+            letterSpacing: 0.7,
+          ),
+        ),
+        const SizedBox(height: 1),
+        FittedBox(
+          fit: BoxFit.scaleDown,
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.baseline,
+            textBaseline: TextBaseline.alphabetic,
+            children: [
+              Text(
+                value,
+                style: TextStyle(
+                  color: accentColor ?? QueimaiTheme.textPrimary,
+                  fontSize: compact ? 15 : 17.5,
+                  fontWeight: FontWeight.w900,
+                  height: 1.05,
+                  fontFeatures: QueimaiTheme.tabularFigures,
+                ),
+              ),
+              if (unit != null) ...[
+                const SizedBox(width: 2),
+                Text(
+                  unit!,
+                  style: const TextStyle(
+                    color: QueimaiTheme.textSecondary,
+                    fontSize: 10,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _HudVerticalDivider extends StatelessWidget {
+  const _HudVerticalDivider();
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: 1,
+      height: 24,
+      margin: const EdgeInsets.symmetric(horizontal: 4),
+      color: Colors.white.withValues(alpha: 0.1),
+    );
+  }
+}
+
+/// Floating structured workout HUD rendered over the fullscreen map when
+/// riding a combined Route + ERG Workout.
+class _FullscreenWorkoutHud extends StatelessWidget {
+  const _FullscreenWorkoutHud({
+    required this.workout,
+    required this.progress,
+    required this.ftpW,
+    required this.biasScale,
+    required this.biasPct,
+    required this.currentCadenceRpm,
+    required this.nextBlock,
+    required this.nextWatts,
+    required this.isWorkoutControl,
+    this.isFreeMode = false,
+    required this.difficultyScale,
+    required this.isWide,
+    required this.compact,
+    required this.onSelectWorkoutErg,
+    required this.onSelectElevation,
+    required this.onCycleDifficulty,
+    required this.onDecreaseBias,
+    required this.onIncreaseBias,
+    required this.onSkipBlock,
+  });
+
+  final WorkoutPlan workout;
+  final WorkoutProgress progress;
+  final int ftpW;
+  final double biasScale;
+  final int biasPct;
+  final double currentCadenceRpm;
+  final WorkoutBlock? nextBlock;
+  final int? nextWatts;
+  final bool isWorkoutControl;
+  final bool isFreeMode;
+  final double difficultyScale;
+  final bool isWide;
+  final bool compact;
+  final VoidCallback onSelectWorkoutErg;
+  final VoidCallback onSelectElevation;
+  final VoidCallback onCycleDifficulty;
+  final VoidCallback onDecreaseBias;
+  final VoidCallback onIncreaseBias;
+  final VoidCallback onSkipBlock;
+
+  @override
+  Widget build(BuildContext context) {
+    final accentColor = progress.finished && isFreeMode
+        ? QueimaiTheme.success
+        : QueimaiTheme.colorForPowerZone(progress.targetZone);
+    final chipLabel = progress.finished && isFreeMode
+        ? 'MODO LIVRE'
+        : (isWorkoutControl
+              ? 'ERG ${progress.targetWatts} W'
+              : 'Alvo ${progress.targetWatts} W');
+    final targetCad = progress.targetCadenceRpm;
+    final cadDiff = targetCad != null
+        ? (currentCadenceRpm.round() - targetCad)
+        : 0;
+    final cadInRange = targetCad != null &&
+        currentCadenceRpm > 0 &&
+        cadDiff.abs() <= 5;
+    final cadColor = targetCad == null
+        ? QueimaiTheme.textSecondary
+        : (cadInRange
+              ? QueimaiTheme.success
+              : (currentCadenceRpm > 0
+                    ? QueimaiTheme.warning
+                    : QueimaiTheme.primarySoft));
+    final cadHint = targetCad == null
+        ? ''
+        : (currentCadenceRpm <= 0
+              ? '$targetCad rpm'
+              : (cadInRange
+                    ? '$targetCad rpm ✓'
+                    : (cadDiff < 0 ? '↑ $targetCad rpm' : '↓ $targetCad rpm')));
+
+    return Container(
+      padding: EdgeInsets.fromLTRB(
+        10,
+        compact ? 6 : 8,
+        10,
+        compact ? 6 : 8,
+      ),
+      decoration: BoxDecoration(
+        color: QueimaiTheme.background.withValues(alpha: 0.86),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(
+          color: accentColor.withValues(alpha: 0.55),
+          width: 1.4,
+        ),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.42),
+            blurRadius: 14,
+            offset: const Offset(0, 4),
+          ),
+        ],
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              StatusChip(
+                label: chipLabel,
+                color: accentColor,
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      progress.finished
+                          ? 'Treino concluído · Modo livre'
+                          : progress.block.label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: compact ? 12.5 : 13.5,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                    Text(
+                      progress.finished
+                          ? 'ERG liberado — continue pedalando livremente'
+                          : 'Bloco ${progress.blockIndex + 1}/${workout.blocks.length} · Restam ${PedalandoViewModel.formatDuration(progress.totalRemainingSeconds)}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        color: QueimaiTheme.textSecondary,
+                        fontSize: 10.5,
+                        fontWeight: FontWeight.w600,
+                        fontFeatures: QueimaiTheme.tabularFigures,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              if (!progress.finished && targetCad != null) ...[
+                const SizedBox(width: 6),
+                StatusChip(
+                  label: cadHint,
+                  color: cadColor,
+                  icon: Icons.speed_rounded,
+                ),
+              ],
+              const SizedBox(width: 8),
+              Text(
+                PedalandoViewModel.formatDuration(
+                  progress.blockRemainingSeconds,
+                ),
+                style: TextStyle(
+                  color: accentColor,
+                  fontSize: compact ? 22 : 26,
+                  fontWeight: FontWeight.w900,
+                  height: 1.0,
+                  fontFeatures: QueimaiTheme.tabularFigures,
+                ),
+              ),
+            ],
+          ),
+          SizedBox(height: compact ? 4 : 6),
+          SizedBox(
+            height: compact ? 28 : 42,
+            child: WorkoutChartCanvas(
+              workout: workout,
+              ftpW: ftpW,
+              elapsedSeconds: progress.elapsedSeconds,
+              biasScale: biasScale,
+            ),
+          ),
+          if (nextBlock != null && !compact) ...[
+            const SizedBox(height: 4),
+            Text(
+              'Próximo: ${nextBlock!.label} · $nextWatts W (${PedalandoViewModel.formatDuration(nextBlock!.durationSeconds)})',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                color: QueimaiTheme.textSecondary,
+                fontSize: 10.5,
+                fontWeight: FontWeight.w600,
+                fontFeatures: QueimaiTheme.tabularFigures,
+              ),
+            ),
+          ],
+          SizedBox(height: compact ? 5 : 6),
+          if (isWide)
+            Row(
+              children: [
+                Expanded(
+                  flex: 48,
+                  child: _CombinedModeSwitchBar(
+                    isWorkoutControl: isWorkoutControl,
+                    isFreeMode: isFreeMode,
+                    difficultyScale: difficultyScale,
+                    onSelectWorkoutErg: onSelectWorkoutErg,
+                    onSelectElevation: onSelectElevation,
+                    onCycleDifficulty: onCycleDifficulty,
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  flex: 52,
+                  child: _WorkoutBiasSkipRow(
+                    biasPct: biasPct,
+                    finished: progress.finished,
+                    onDecreaseBias: onDecreaseBias,
+                    onIncreaseBias: onIncreaseBias,
+                    onSkipBlock: onSkipBlock,
+                    height: compact ? 32 : 36,
+                  ),
+                ),
+              ],
+            )
+          else ...[
+            _CombinedModeSwitchBar(
+              isWorkoutControl: isWorkoutControl,
+              isFreeMode: isFreeMode,
+              difficultyScale: difficultyScale,
+              onSelectWorkoutErg: onSelectWorkoutErg,
+              onSelectElevation: onSelectElevation,
+              onCycleDifficulty: onCycleDifficulty,
+            ),
+            const SizedBox(height: 5),
+            _WorkoutBiasSkipRow(
+              biasPct: biasPct,
+              finished: progress.finished,
+              onDecreaseBias: onDecreaseBias,
+              onIncreaseBias: onIncreaseBias,
+              onSkipBlock: onSkipBlock,
+              height: compact ? 32 : 36,
+            ),
+          ],
+        ],
+      ),
     );
   }
 }

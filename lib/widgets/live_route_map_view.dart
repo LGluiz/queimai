@@ -115,12 +115,7 @@ class _LiveRouteMapViewState extends State<LiveRouteMapView>
   bool get _isWidgetTestBinding =>
       WidgetsBinding.instance.runtimeType.toString().contains('Test');
 
-  double get _preferredFollowZoom {
-    final km = widget.route.totalDistanceKm;
-    if (km <= 4.0) return 16.2;
-    if (km <= 12.0) return 15.6;
-    return 15.0;
-  }
+  double get _preferredFollowZoom => 19.0;
 
   EdgeInsets get _fitPadding => EdgeInsets.fromLTRB(
         widget.compact ? 22 : 34,
@@ -511,7 +506,7 @@ class _LiveRouteMapViewState extends State<LiveRouteMapView>
                 maxZoom: 17.5,
               )
             : null,
-        minZoom: 10.0,
+        minZoom: 4.0,
         maxZoom: 19.0,
         backgroundColor: isDarkTiles
             ? QueimaiTheme.surface

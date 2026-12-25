@@ -295,7 +295,10 @@ class PedalandoViewModel extends ChangeNotifier {
   /// ever letting slope simulation overwrite ERG (or vice-versa).
   void setRideControlMode(RideControlMode mode) {
     if (mode == RideControlMode.routeSimulation && _activeRoute == null) return;
-    if (mode == RideControlMode.ergWorkout && _activeWorkout == null) return;
+    if (mode == RideControlMode.ergWorkout &&
+        (_activeWorkout == null || (workoutProgress?.finished ?? false))) {
+      return;
+    }
     if (_controlMode == mode) return;
 
     _controlMode = mode;
@@ -742,12 +745,18 @@ class PedalandoViewModel extends ChangeNotifier {
     final progress = workoutProgress;
     if (progress == null) return;
 
+    // When the structured workout finishes, automatically switch to free ride
+    // mode and release trainer ERG power lock so the rider can keep pedaling.
+    if (progress.finished) {
+      _releaseWorkoutToFreeMode();
+      return;
+    }
+
     // Haptic cues on last 3 seconds of a block & on block transitions
     if (_lastWorkoutBlockIndex != null &&
         _lastWorkoutBlockIndex != progress.blockIndex) {
       HapticFeedback.mediumImpact();
-    } else if (!progress.finished &&
-        progress.blockRemainingSeconds > 0 &&
+    } else if (progress.blockRemainingSeconds > 0 &&
         progress.blockRemainingSeconds <= 3) {
       HapticFeedback.selectionClick();
     }
@@ -763,6 +772,23 @@ class PedalandoViewModel extends ChangeNotifier {
 
     _runBleSync(() {
       unawaited(_sendWorkoutErg(targetW));
+    });
+  }
+
+  void _releaseWorkoutToFreeMode() {
+    final wasWorkoutMode = _controlMode == RideControlMode.ergWorkout;
+    _controlMode = RideControlMode.free;
+    _lastWorkoutSentWatts = null;
+    if (wasWorkoutMode) {
+      HapticFeedback.heavyImpact();
+    }
+    _runBleSync(() {
+      if (_bleManager.ergEnabled) {
+        unawaited(_bleManager.setErgEnabled(false));
+      }
+      if (_bleManager.gradeSimActive) {
+        unawaited(_bleManager.clearSimulationGrade());
+      }
     });
   }
 
