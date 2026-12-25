@@ -461,43 +461,59 @@ class _AtividadesScreenState extends State<AtividadesScreen> {
               Row(
                 children: [
                   SizedBox(
-                    width: 320,
+                    width: constraints.maxWidth < 920 ? 250 : 320,
                     child: _TabSwitcher(
                       activeTab: _viewModel.activeTab,
                       onSelect: _viewModel.setTab,
                     ),
                   ),
-                  const Spacer(),
-                  if (!isRotas) ...[
-                    FilledButton.icon(
-                      onPressed: () => _openWorkoutBuilder(context),
-                      style: FilledButton.styleFrom(
-                        minimumSize: const Size(0, 44),
-                        padding: const EdgeInsets.symmetric(horizontal: 14),
-                      ),
-                      icon: const Icon(Icons.add_rounded, size: 19),
-                      label: const Text(
-                        'Criar treino',
-                        style: TextStyle(
-                          fontSize: 13,
-                          fontWeight: FontWeight.w800,
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Align(
+                      alignment: Alignment.centerRight,
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        alignment: Alignment.centerRight,
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            if (!isRotas) ...[
+                              FilledButton.icon(
+                                onPressed: () => _openWorkoutBuilder(context),
+                                style: FilledButton.styleFrom(
+                                  minimumSize: const Size(0, 44),
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 14,
+                                  ),
+                                ),
+                                icon: const Icon(Icons.add_rounded, size: 19),
+                                label: const Text(
+                                  'Criar treino',
+                                  style: TextStyle(
+                                    fontSize: 13,
+                                    fontWeight: FontWeight.w800,
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              _FtpQuickPill(
+                                ftpW: perfil.ftpW,
+                                onTap: () => _openPerfil(context),
+                              ),
+                              const SizedBox(width: 8),
+                            ],
+                            _ImportActionButton(
+                              isRotas: isRotas,
+                              isImporting: _viewModel.isImporting,
+                              compact: true,
+                              onPressed: isRotas
+                                  ? _viewModel.importRouteFile
+                                  : _viewModel.importWorkoutFile,
+                            ),
+                          ],
                         ),
                       ),
                     ),
-                    const SizedBox(width: 8),
-                    _FtpQuickPill(
-                      ftpW: perfil.ftpW,
-                      onTap: () => _openPerfil(context),
-                    ),
-                    const SizedBox(width: 8),
-                  ],
-                  _ImportActionButton(
-                    isRotas: isRotas,
-                    isImporting: _viewModel.isImporting,
-                    compact: true,
-                    onPressed: isRotas
-                        ? _viewModel.importRouteFile
-                        : _viewModel.importWorkoutFile,
                   ),
                 ],
               ),

@@ -2,6 +2,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:queimai/core/calc/zonas.dart';
 import 'package:queimai/core/models/treino.dart';
 import 'package:queimai/core/models/workout_plan.dart';
@@ -1078,20 +1079,32 @@ class _HorizontalPaletteStrip extends StatelessWidget {
       children: [
         const Padding(
           padding: EdgeInsets.only(left: 2, bottom: 6),
-          child: Text(
-            'ADICIONAR BLOCO (TOQUE OU ARRASTE PARA O GRÁFICO)',
-            style: TextStyle(
-              color: QueimaiTheme.textSecondary,
-              fontSize: 10.5,
-              fontWeight: FontWeight.w700,
-              letterSpacing: 0.9,
-            ),
+          child: Row(
+            children: [
+              Expanded(
+                child: Text(
+                  'TOQUE OU ARRASTE P/ CIMA · DESLIZE P/ LADO →',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: QueimaiTheme.textSecondary,
+                    fontSize: 10.5,
+                    fontWeight: FontWeight.w700,
+                    letterSpacing: 0.7,
+                  ),
+                ),
+              ),
+            ],
           ),
         ),
         SizedBox(
           height: 54,
           child: ListView.separated(
             scrollDirection: Axis.horizontal,
+            physics: const BouncingScrollPhysics(
+              parent: AlwaysScrollableScrollPhysics(),
+            ),
+            padding: const EdgeInsets.only(right: 12),
             itemCount: _kPaletteEntries.length,
             separatorBuilder: (_, _) => const SizedBox(width: 6),
             itemBuilder: (context, index) {
@@ -1172,6 +1185,11 @@ class _PaletteChipButton extends StatelessWidget {
 
     return Draggable<PaletteBlockType>(
       data: entry.type,
+      // Distinguish scroll axis from drag-to-canvas axis:
+      // - Mobile horizontal strip: horizontal swipe scrolls smoothly, vertical drag (up) grabs the block.
+      // - Tablet vertical rail: vertical swipe scrolls smoothly, horizontal drag (left) grabs the block.
+      affinity: vertical ? Axis.horizontal : Axis.vertical,
+      onDragStarted: HapticFeedback.selectionClick,
       feedback: Material(
         color: Colors.transparent,
         child: Container(
