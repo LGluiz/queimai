@@ -11,6 +11,11 @@ abstract final class QueimaiMapTiles {
   static const String osmUrlTemplate =
       'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
   static const String userAgentPackageName = 'app.queimai.cycling';
+  static const int maxNativeZoom = 17;
+
+  static NetworkTileProvider createTileProvider() => NetworkTileProvider(
+        silenceExceptions: true,
+      );
 
   /// Hue-preserving dark-navy inversion matrix applied to OpenStreetMap tiles
   /// so streets blend seamlessly with Queimai's dark cockpit UI.
@@ -124,7 +129,8 @@ class RouteMapPreview extends StatelessWidget {
                       urlTemplate: QueimaiMapTiles.osmUrlTemplate,
                       userAgentPackageName:
                           QueimaiMapTiles.userAgentPackageName,
-                      maxNativeZoom: 19,
+                      tileProvider: QueimaiMapTiles.createTileProvider(),
+                      maxNativeZoom: QueimaiMapTiles.maxNativeZoom,
                       keepBuffer: 0,
                       panBuffer: 0,
                       evictErrorTileStrategy: EvictErrorTileStrategy.dispose,

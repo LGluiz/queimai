@@ -387,16 +387,21 @@ void main() {
         expect(find.byTooltip('Recolher mapa'), findsOneWidget);
         expect(find.text('KM/H'), findsOneWidget);
         expect(find.text('KM'), findsOneWidget);
-        expect(find.text('M'), findsOneWidget);
         expect(find.text('ET'), findsOneWidget);
         expect(find.text('0 kcal'), findsOneWidget);
         expect(find.text('Volta 1'), findsOneWidget);
+        expect(find.text('0 m'), findsOneWidget);
+        // Free-ride Zwift power card on the left (RPM, BPM, AVG, TSS)
+        expect(find.text('RPM'), findsOneWidget);
+        expect(find.text('BPM'), findsOneWidget);
+        expect(find.text('AVG'), findsOneWidget);
+        expect(find.text('TSS'), findsOneWidget);
 
         // Open bottom-left floating controls menu
         await tester.tap(find.byTooltip('Controles do treino'));
         await tester.pumpAndSettle();
         expect(find.text('Iniciar treino'), findsOneWidget);
-        expect(find.text('Altimetria'), findsOneWidget);
+        expect(find.text('Altimetria'), findsWidgets);
         expect(find.text('Sensores e ajustes'), findsOneWidget);
 
         await tester.tap(find.byTooltip('Recolher mapa'));
@@ -442,7 +447,7 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.text('Iniciar treino'), findsOneWidget);
         expect(find.text('Treino ERG'), findsOneWidget);
-        expect(find.text('Altimetria'), findsOneWidget);
+        expect(find.text('Altimetria'), findsWidgets);
 
         await tester.tap(find.byTooltip('Recolher mapa'));
         await tester.pumpAndSettle();

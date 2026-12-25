@@ -78,29 +78,18 @@ class FullscreenZwiftHud extends StatelessWidget {
         final rightPanelWidth = isWide ? 196.0 : 152.0;
         final centerCardMaxWidth = isWide ? 450.0 : (isLandscapeRow ? 404.0 : 440.0);
 
-        final centerColumn = Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            _ZwiftCenterHudCard(
-              viewModel: viewModel,
-              route: route,
-              position: pos,
-              compact: isShort || !isWide,
-            ),
-            SizedBox(height: isShort ? 4 : 6),
-            _ZwiftElevationStrip(
-              route: route,
-              position: pos,
-              height: isShort ? 28 : 38,
-            ),
-          ],
+        final centerCard = _ZwiftCenterHudCard(
+          viewModel: viewModel,
+          route: route,
+          position: pos,
+          compact: isShort || !isWide,
         );
 
         final rightMiniCard = _ZwiftTopRightMiniCard(
           route: route,
           position: pos,
           loopRoute: viewModel.loopRoute,
+          elevationGainM: viewModel.elevationGainM,
           workout: workout,
           workoutProgress: workoutProgress,
           ftpW: viewModel.perfil.ftpW,
@@ -108,7 +97,7 @@ class FullscreenZwiftHud extends StatelessWidget {
           compact: isShort || !isWide,
         );
 
-        final leftStagesPanel = (hasWorkout &&
+        final Widget leftSidePanel = (hasWorkout &&
                 workout != null &&
                 workoutProgress != null)
             ? _ZwiftWorkoutStagesPanel(
@@ -122,7 +111,10 @@ class FullscreenZwiftHud extends StatelessWidget {
                 onIncreaseBias: () => viewModel.adjustWorkoutBias(0.05),
                 onSkipBlock: viewModel.skipWorkoutBlock,
               )
-            : null;
+            : _ZwiftFreeRidePowerCard(
+                viewModel: viewModel,
+                compact: isShort || !isWide,
+              );
 
         final leftPanelMaxHeight = (height - topEdge - bottomMenuEdge - 66)
             .clamp(120.0, 440.0);
@@ -130,33 +122,32 @@ class FullscreenZwiftHud extends StatelessWidget {
         return Stack(
           children: [
             if (isLandscapeRow) ...[
-              // Left: Zwift workout stages list (only when in a workout)
-              if (leftStagesPanel != null)
-                Positioned(
-                  top: topEdge,
-                  left: leftEdge,
-                  width: leftPanelWidth,
-                  child: ConstrainedBox(
-                    constraints: BoxConstraints(maxHeight: leftPanelMaxHeight),
-                    child: leftStagesPanel,
-                  ),
-                ),
-
-              // Top-Center: Main Zwift HUD Card + Altimetria strip directly below
+              // Left: Zwift workout stages list (in workout) OR Zwift power/zone card (route only)
               Positioned(
                 top: topEdge,
-                left: leftEdge + (leftStagesPanel != null ? leftPanelWidth + 8 : 0),
+                left: leftEdge,
+                width: leftPanelWidth,
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(maxHeight: leftPanelMaxHeight),
+                  child: leftSidePanel,
+                ),
+              ),
+
+              // Top-Center: Main Zwift HUD Card
+              Positioned(
+                top: topEdge,
+                left: leftEdge + leftPanelWidth + 8,
                 right: rightEdge + rightPanelWidth + 8,
                 child: Align(
                   alignment: Alignment.topCenter,
                   child: ConstrainedBox(
                     constraints: BoxConstraints(maxWidth: centerCardMaxWidth),
-                    child: centerColumn,
+                    child: centerCard,
                   ),
                 ),
               ),
 
-              // Top-Right: Compact route position + workout chart mini-card
+              // Top-Right: Compact route position + elevation + workout chart mini-card
               Positioned(
                 top: topEdge,
                 right: rightEdge,
@@ -165,7 +156,7 @@ class FullscreenZwiftHud extends StatelessWidget {
               ),
             ] else ...[
               // Portrait / narrow mobile layout:
-              // Center HUD + Altimetria at top, with Left stages & Right mini-map below.
+              // Center HUD at top, with Left card & Right route/elevation mini-card below.
               Positioned(
                 top: topEdge,
                 left: leftEdge,
@@ -178,27 +169,23 @@ class FullscreenZwiftHud extends StatelessWidget {
                       mainAxisSize: MainAxisSize.min,
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
-                        centerColumn,
+                        centerCard,
                         const SizedBox(height: 6),
                         Row(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            if (leftStagesPanel != null) ...[
-                              Expanded(
-                                flex: 55,
-                                child: ConstrainedBox(
-                                  constraints: BoxConstraints(
-                                    maxHeight: (height * 0.25).clamp(130.0, 220.0),
-                                  ),
-                                  child: leftStagesPanel,
+                            Expanded(
+                              flex: 55,
+                              child: ConstrainedBox(
+                                constraints: BoxConstraints(
+                                  maxHeight:
+                                      (height * 0.25).clamp(130.0, 220.0),
                                 ),
+                                child: leftSidePanel,
                               ),
-                              const SizedBox(width: 6),
-                              Expanded(flex: 45, child: rightMiniCard),
-                            ] else ...[
-                              const Spacer(),
-                              SizedBox(width: 162, child: rightMiniCard),
-                            ],
+                            ),
+                            const SizedBox(width: 6),
+                            Expanded(flex: 45, child: rightMiniCard),
                           ],
                         ),
                       ],
@@ -298,10 +285,12 @@ class _ZwiftCenterHudCard extends StatelessWidget {
         : QueimaiTheme.textSecondary;
     final grade = viewModel.rawRouteGradePercent;
     final gradeColor = FullscreenZwiftHud.gradeColorFor(grade);
-    final isManualErg = viewModel.controlMode == RideControlMode.ergManual;
     final isFreeMode = viewModel.controlMode == RideControlMode.free;
+    final showWorkoutHero = hasWorkout && progress != null;
 
     // Determine left colored zone/target box + top animated progress bar values
+    // (shown in the center card only when a structured workout is active;
+    // when riding a route without a workout, power/HR/cadence live on the left card).
     final Color stageColor;
     final String stageTopLabel;
     final String stageMainValue;
@@ -310,7 +299,7 @@ class _ZwiftCenterHudCard extends StatelessWidget {
     final String stageKey;
     final String stageCountdownText;
 
-    if (hasWorkout && progress != null) {
+    if (showWorkoutHero) {
       if (progress.finished) {
         stageColor = QueimaiTheme.success;
         stageTopLabel = 'TREINO CONCLUÍDO';
@@ -335,32 +324,14 @@ class _ZwiftCenterHudCard extends StatelessWidget {
           progress.blockRemainingSeconds,
         );
       }
-    } else if (isManualErg) {
-      final ergZone = ZonasCalc.powerZone(
-        powerW: viewModel.manualErgTargetW,
-        ftpW: viewModel.perfil.ftpW,
-      );
-      stageColor = QueimaiTheme.colorForPowerZone(ergZone);
-      stageTopLabel = ergZone != null
-          ? '${ergZone.code} · ERG FIXO'
-          : 'ERG FIXO';
-      stageMainValue = '${viewModel.manualErgTargetW}W';
-      stageBottomLabel = 'potência alvo';
-      stageProgress = position.progress.clamp(0.0, 1.0);
-      stageKey = 'route_erg_${position.lapNumber}';
-      stageCountdownText = '${(stageProgress * 100).round()}%';
     } else {
-      stageColor = powerZone != null ? powerColor : QueimaiTheme.primary;
-      stageTopLabel = powerZone != null ? powerZone.code : 'ZONA';
-      stageMainValue = powerZone != null
-          ? powerZone.label
-          : '${viewModel.ftpPercent}% FTP';
-      stageBottomLabel = isFreeMode
-          ? 'modo livre'
-          : 'altimetria ${(viewModel.gradeDifficultyScale * 100).round()}%';
-      stageProgress = position.progress.clamp(0.0, 1.0);
-      stageKey = 'route_sim_${position.lapNumber}';
-      stageCountdownText = '${(stageProgress * 100).round()}%';
+      stageColor = powerColor;
+      stageTopLabel = '';
+      stageMainValue = '';
+      stageBottomLabel = '';
+      stageProgress = 0.0;
+      stageKey = 'none';
+      stageCountdownText = '';
     }
 
     final topBarProgress = hasWorkout && progress != null
@@ -387,11 +358,11 @@ class _ZwiftCenterHudCard extends StatelessWidget {
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          // Row 1: Speed (larger), KM, Elevation M, Moving Time
+          // Row 1: Speed (larger), KM, Moving Time
           Row(
             children: [
               Expanded(
-                flex: 28,
+                flex: 36,
                 child: _ZwiftTopMetric(
                   value: viewModel.currentSpeedKmh.toStringAsFixed(1),
                   unit: 'KM/H',
@@ -401,32 +372,23 @@ class _ZwiftCenterHudCard extends StatelessWidget {
                 ),
               ),
               Expanded(
-                flex: 24,
+                flex: 32,
                 child: _ZwiftTopMetric(
                   value: viewModel.distanceKm.toStringAsFixed(1),
                   unit: 'KM',
                   icon: Icons.route_rounded,
-                  valueFontSize: compact ? 18 : 21,
+                  valueFontSize: compact ? 19 : 22,
                 ),
               ),
               Expanded(
-                flex: 22,
-                child: _ZwiftTopMetric(
-                  value: '${viewModel.elevationGainM.round()}',
-                  unit: 'M',
-                  icon: Icons.terrain_rounded,
-                  valueFontSize: compact ? 18 : 21,
-                ),
-              ),
-              Expanded(
-                flex: 26,
+                flex: 32,
                 child: _ZwiftTopMetric(
                   value: PedalandoViewModel.formatDuration(
                     viewModel.activeSeconds,
                   ),
                   unit: 'ET',
                   icon: Icons.timer_outlined,
-                  valueFontSize: compact ? 18 : 21,
+                  valueFontSize: compact ? 19 : 22,
                 ),
               ),
             ],
@@ -479,7 +441,7 @@ class _ZwiftCenterHudCard extends StatelessWidget {
                 ),
               ),
               const SizedBox(width: 6),
-              Flexible(
+              Expanded(
                 child: Text(
                   modeBadgeLabel,
                   maxLines: 1,
@@ -494,8 +456,8 @@ class _ZwiftCenterHudCard extends StatelessWidget {
                   ),
                 ),
               ),
-              const Spacer(),
-              // Calories pill (Zwift Drops-style vibrant pill!)
+              const SizedBox(width: 8),
+              // Calories pill aligned flush right (Zwift Drops-style vibrant pill!)
               Container(
                 padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
                 decoration: BoxDecoration(
@@ -532,260 +494,260 @@ class _ZwiftCenterHudCard extends StatelessWidget {
               ),
             ],
           ),
-          SizedBox(height: compact ? 6 : 8),
-          // Row 3: Colored Zone/Target Box + Top Animated Stage Load Bar + Huge Watts + HR/Cadence
-          IntrinsicHeight(
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                // Left colored zone/target card (green/blue/amber/red Zwift block)
-                Container(
-                  width: compact ? 92 : 112,
-                  padding: EdgeInsets.symmetric(
-                    horizontal: compact ? 6 : 8,
-                    vertical: compact ? 6 : 8,
-                  ),
-                  decoration: BoxDecoration(
-                    color: stageColor,
-                    borderRadius: const BorderRadius.only(
-                      topLeft: Radius.circular(11),
-                      bottomLeft: Radius.circular(11),
-                      bottomRight: Radius.circular(11),
+          // Row 3 (Workout only): Colored Zone/Target Box + Top Animated Stage Load Bar + Huge Watts + HR/Cadence
+          if (showWorkoutHero) ...[
+            SizedBox(height: compact ? 6 : 8),
+            IntrinsicHeight(
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  // Left colored zone/target card (green/blue/amber/red Zwift block)
+                  Container(
+                    width: compact ? 92 : 112,
+                    padding: EdgeInsets.symmetric(
+                      horizontal: compact ? 6 : 8,
+                      vertical: compact ? 6 : 8,
+                    ),
+                    decoration: BoxDecoration(
+                      color: stageColor,
+                      borderRadius: const BorderRadius.only(
+                        topLeft: Radius.circular(11),
+                        bottomLeft: Radius.circular(11),
+                        bottomRight: Radius.circular(11),
+                      ),
+                    ),
+                    child: Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Text(
+                          stageTopLabel,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          textAlign: TextAlign.center,
+                          style: const TextStyle(
+                            color: Colors.black87,
+                            fontSize: 9.5,
+                            fontWeight: FontWeight.w800,
+                            letterSpacing: 0.3,
+                          ),
+                        ),
+                        const SizedBox(height: 1),
+                        FittedBox(
+                          fit: BoxFit.scaleDown,
+                          child: Text(
+                            stageMainValue,
+                            style: TextStyle(
+                              color: Colors.white,
+                              fontSize: compact ? 22 : 26,
+                              fontWeight: FontWeight.w900,
+                              height: 1.05,
+                              fontFeatures: QueimaiTheme.tabularFigures,
+                              shadows: const [
+                                Shadow(
+                                  color: Colors.black26,
+                                  blurRadius: 4,
+                                  offset: Offset(0, 1),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: 1),
+                        Text(
+                          stageBottomLabel,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          textAlign: TextAlign.center,
+                          style: const TextStyle(
+                            color: Colors.black87,
+                            fontSize: 10,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                      ],
                     ),
                   ),
-                  child: Column(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      Text(
-                        stageTopLabel,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        textAlign: TextAlign.center,
-                        style: const TextStyle(
-                          color: Colors.black87,
-                          fontSize: 9.5,
-                          fontWeight: FontWeight.w800,
-                          letterSpacing: 0.3,
-                        ),
-                      ),
-                      const SizedBox(height: 1),
-                      FittedBox(
-                        fit: BoxFit.scaleDown,
-                        child: Text(
-                          stageMainValue,
-                          style: TextStyle(
-                            color: Colors.white,
-                            fontSize: compact ? 22 : 26,
-                            fontWeight: FontWeight.w900,
-                            height: 1.05,
-                            fontFeatures: QueimaiTheme.tabularFigures,
-                            shadows: const [
-                              Shadow(
-                                color: Colors.black26,
-                                blurRadius: 4,
-                                offset: Offset(0, 1),
+                  // Right side: Animated stage loading bar along top + countdown + HUGE Watts + HR & Cadence
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        // Seamless top animated loading bar (resets on every stage change!)
+                        ClipRRect(
+                          borderRadius: const BorderRadius.only(
+                            topRight: Radius.circular(6),
+                            bottomRight: Radius.circular(6),
+                          ),
+                          child: Container(
+                            height: compact ? 8 : 10,
+                            color: Colors.black.withValues(alpha: 0.45),
+                            alignment: Alignment.centerLeft,
+                            child: TweenAnimationBuilder<double>(
+                              key: ValueKey(stageKey),
+                              tween: Tween<double>(
+                                begin: 0.0,
+                                end: stageProgress,
                               ),
-                            ],
+                              duration: const Duration(milliseconds: 650),
+                              curve: Curves.easeOutCubic,
+                              builder: (context, value, _) {
+                                return FractionallySizedBox(
+                                  widthFactor: value.clamp(0.0, 1.0),
+                                  heightFactor: 1.0,
+                                  child: Container(color: stageColor),
+                                );
+                              },
+                            ),
                           ),
                         ),
-                      ),
-                      const SizedBox(height: 1),
-                      Text(
-                        stageBottomLabel,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        textAlign: TextAlign.center,
-                        style: const TextStyle(
-                          color: Colors.black87,
-                          fontSize: 10,
-                          fontWeight: FontWeight.w800,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                // Right side: Animated stage loading bar along top + countdown + HUGE Watts + HR & Cadence
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      // Seamless top animated loading bar (resets on every stage change!)
-                      ClipRRect(
-                        borderRadius: const BorderRadius.only(
-                          topRight: Radius.circular(6),
-                          bottomRight: Radius.circular(6),
-                        ),
-                        child: Container(
-                          height: compact ? 8 : 10,
-                          color: Colors.black.withValues(alpha: 0.45),
-                          alignment: Alignment.centerLeft,
-                          child: TweenAnimationBuilder<double>(
-                            key: ValueKey(stageKey),
-                            tween: Tween<double>(
-                              begin: 0.0,
-                              end: stageProgress,
-                            ),
-                            duration: const Duration(milliseconds: 650),
-                            curve: Curves.easeOutCubic,
-                            builder: (context, value, _) {
-                              return FractionallySizedBox(
-                                widthFactor: value.clamp(0.0, 1.0),
-                                heightFactor: 1.0,
-                                child: Container(color: stageColor),
-                              );
-                            },
-                          ),
-                        ),
-                      ),
-                      // Countdown label aligned under right edge of load bar
-                      Padding(
-                        padding: const EdgeInsets.only(top: 2, right: 2),
-                        child: Row(
-                          children: [
-                            if (hasWorkout &&
-                                progress != null &&
-                                !progress.finished &&
-                                progress.targetCadenceRpm != null)
-                              Padding(
-                                padding: const EdgeInsets.only(left: 8),
-                                child: Text(
-                                  'Alvo ${progress.targetCadenceRpm} rpm',
-                                  style: const TextStyle(
-                                    color: QueimaiTheme.primarySoft,
-                                    fontSize: 10,
-                                    fontWeight: FontWeight.w800,
-                                    fontFeatures: QueimaiTheme.tabularFigures,
-                                  ),
-                                ),
-                              ),
-                            const Spacer(),
-                            Text(
-                              stageCountdownText,
-                              style: const TextStyle(
-                                color: QueimaiTheme.textPrimary,
-                                fontSize: 11.5,
-                                fontWeight: FontWeight.w900,
-                                fontFeatures: QueimaiTheme.tabularFigures,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                      // HUGE Current Wattage + stacked HR & Cadence
-                      Expanded(
-                        child: Padding(
-                          padding: const EdgeInsets.only(left: 10, right: 2),
+                        // Countdown label aligned under right edge of load bar
+                        Padding(
+                          padding: const EdgeInsets.only(top: 2, right: 2),
                           child: Row(
-                            crossAxisAlignment: CrossAxisAlignment.center,
                             children: [
-                              Expanded(
-                                child: FittedBox(
-                                  fit: BoxFit.scaleDown,
-                                  alignment: Alignment.centerRight,
-                                  child: Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.center,
-                                    children: [
-                                      Text(
-                                        '${viewModel.currentPowerW}',
-                                        style: TextStyle(
-                                          color: Colors.white,
-                                          fontSize: compact ? 38 : 48,
-                                          fontWeight: FontWeight.w900,
-                                          height: 0.95,
-                                          fontFeatures:
-                                              QueimaiTheme.tabularFigures,
-                                        ),
-                                      ),
-                                      const SizedBox(width: 3),
-                                      Column(
-                                        mainAxisSize: MainAxisSize.min,
-                                        children: [
-                                          Icon(
-                                            Icons.bolt_rounded,
-                                            size: compact ? 15 : 18,
-                                            color: powerColor,
-                                          ),
-                                          Text(
-                                            'W',
-                                            style: TextStyle(
-                                              color: Colors.white70,
-                                              fontSize: compact ? 13 : 15,
-                                              fontWeight: FontWeight.w900,
-                                              height: 0.9,
-                                            ),
-                                          ),
-                                        ],
-                                      ),
-                                    ],
+                              if (!progress.finished &&
+                                  progress.targetCadenceRpm != null)
+                                Padding(
+                                  padding: const EdgeInsets.only(left: 8),
+                                  child: Text(
+                                    'Alvo ${progress.targetCadenceRpm} rpm',
+                                    style: const TextStyle(
+                                      color: QueimaiTheme.primarySoft,
+                                      fontSize: 10,
+                                      fontWeight: FontWeight.w800,
+                                      fontFeatures: QueimaiTheme.tabularFigures,
+                                    ),
                                   ),
                                 ),
-                              ),
-                              SizedBox(width: compact ? 8 : 12),
-                              Column(
-                                mainAxisAlignment: MainAxisAlignment.center,
-                                crossAxisAlignment: CrossAxisAlignment.end,
-                                children: [
-                                  Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      Text(
-                                        viewModel.currentHeartRateBpm
-                                                ?.toString() ??
-                                            '--',
-                                        style: TextStyle(
-                                          color: Colors.white,
-                                          fontSize: compact ? 16 : 19,
-                                          fontWeight: FontWeight.w900,
-                                          height: 1.05,
-                                          fontFeatures:
-                                              QueimaiTheme.tabularFigures,
-                                        ),
-                                      ),
-                                      const SizedBox(width: 3),
-                                      Icon(
-                                        Icons.favorite_rounded,
-                                        size: compact ? 13 : 15,
-                                        color: hrColor,
-                                      ),
-                                    ],
-                                  ),
-                                  const SizedBox(height: 3),
-                                  Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      Text(
-                                        '${viewModel.currentCadenceRpm.round()}',
-                                        style: TextStyle(
-                                          color: Colors.white,
-                                          fontSize: compact ? 16 : 19,
-                                          fontWeight: FontWeight.w900,
-                                          height: 1.05,
-                                          fontFeatures:
-                                              QueimaiTheme.tabularFigures,
-                                        ),
-                                      ),
-                                      const SizedBox(width: 3),
-                                      Icon(
-                                        Icons.autorenew_rounded,
-                                        size: compact ? 13 : 15,
-                                        color: QueimaiTheme.textSecondary,
-                                      ),
-                                    ],
-                                  ),
-                                ],
+                              const Spacer(),
+                              Text(
+                                stageCountdownText,
+                                style: const TextStyle(
+                                  color: QueimaiTheme.textPrimary,
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w900,
+                                  fontFeatures: QueimaiTheme.tabularFigures,
+                                ),
                               ),
                             ],
                           ),
                         ),
-                      ),
-                    ],
+                        // HUGE Current Wattage + stacked HR & Cadence
+                        Expanded(
+                          child: Padding(
+                            padding: const EdgeInsets.only(left: 10, right: 2),
+                            child: Row(
+                              crossAxisAlignment: CrossAxisAlignment.center,
+                              children: [
+                                Expanded(
+                                  child: FittedBox(
+                                    fit: BoxFit.scaleDown,
+                                    alignment: Alignment.centerRight,
+                                    child: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.center,
+                                      children: [
+                                        Text(
+                                          '${viewModel.currentPowerW}',
+                                          style: TextStyle(
+                                            color: Colors.white,
+                                            fontSize: compact ? 38 : 48,
+                                            fontWeight: FontWeight.w900,
+                                            height: 0.95,
+                                            fontFeatures:
+                                                QueimaiTheme.tabularFigures,
+                                          ),
+                                        ),
+                                        const SizedBox(width: 3),
+                                        Column(
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            Icon(
+                                              Icons.bolt_rounded,
+                                              size: compact ? 15 : 18,
+                                              color: powerColor,
+                                            ),
+                                            Text(
+                                              'W',
+                                              style: TextStyle(
+                                                color: Colors.white70,
+                                                fontSize: compact ? 13 : 15,
+                                                fontWeight: FontWeight.w900,
+                                                height: 0.9,
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                                SizedBox(width: compact ? 8 : 12),
+                                Column(
+                                  mainAxisAlignment: MainAxisAlignment.center,
+                                  crossAxisAlignment: CrossAxisAlignment.end,
+                                  children: [
+                                    Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Text(
+                                          viewModel.currentHeartRateBpm
+                                                  ?.toString() ??
+                                              '--',
+                                          style: TextStyle(
+                                            color: Colors.white,
+                                            fontSize: compact ? 16 : 19,
+                                            fontWeight: FontWeight.w900,
+                                            height: 1.05,
+                                            fontFeatures:
+                                                QueimaiTheme.tabularFigures,
+                                          ),
+                                        ),
+                                        const SizedBox(width: 3),
+                                        Icon(
+                                          Icons.favorite_rounded,
+                                          size: compact ? 13 : 15,
+                                          color: hrColor,
+                                        ),
+                                      ],
+                                    ),
+                                    const SizedBox(height: 3),
+                                    Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Text(
+                                          '${viewModel.currentCadenceRpm.round()}',
+                                          style: TextStyle(
+                                            color: Colors.white,
+                                            fontSize: compact ? 16 : 19,
+                                            fontWeight: FontWeight.w900,
+                                            height: 1.05,
+                                            fontFeatures:
+                                                QueimaiTheme.tabularFigures,
+                                          ),
+                                        ),
+                                        const SizedBox(width: 3),
+                                        Icon(
+                                          Icons.autorenew_rounded,
+                                          size: compact ? 13 : 15,
+                                          color: QueimaiTheme.textSecondary,
+                                        ),
+                                      ],
+                                    ),
+                                  ],
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
-          ),
+          ],
         ],
       ),
     );
@@ -854,26 +816,256 @@ class _ZwiftTopMetric extends StatelessWidget {
   }
 }
 
-/// Compact elevation profile strip placed right below the center HUD card.
-class _ZwiftElevationStrip extends StatelessWidget {
-  const _ZwiftElevationStrip({
-    required this.route,
-    required this.position,
-    required this.height,
+/// Compact Zwift free-ride power/zone card displayed on the left when riding
+/// a route WITHOUT a structured workout:
+/// - Hero row: zone-colored lightning icon + huge current Power (W)
+/// - 6-segment Power Zone bar highlighting the active zone
+/// - 2×2 grid: RPM (cadence), BPM (heart rate), AVG (average watts), TSS
+/// - Bottom uppercase status line (Zone / % FTP or manual ERG target)
+class _ZwiftFreeRidePowerCard extends StatelessWidget {
+  const _ZwiftFreeRidePowerCard({
+    required this.viewModel,
+    required this.compact,
   });
 
-  final RouteTrack route;
-  final RoutePosition position;
-  final double height;
+  final PedalandoViewModel viewModel;
+  final bool compact;
 
   @override
   Widget build(BuildContext context) {
+    final activeZone = viewModel.currentPowerZone;
+    final zoneColor = QueimaiTheme.colorForPowerZone(activeZone);
+    final hrZone = viewModel.currentHeartRateZone;
+    final hrColor = viewModel.currentHeartRateBpm != null
+        ? QueimaiTheme.colorForHeartRateZone(hrZone)
+        : Colors.white70;
+    final isManualErg = viewModel.controlMode == RideControlMode.ergManual;
+
+    final footerLabel = isManualErg
+        ? 'ERG ${viewModel.manualErgTargetW}W'
+        : (activeZone != null
+              ? '${activeZone.code} · ${viewModel.ftpPercent}% FTP'
+              : '${viewModel.ftpPercent}% FTP');
+
     return _HudGlassCard(
-      padding: const EdgeInsets.fromLTRB(8, 4, 8, 3),
-      borderRadius: 12,
-      child: SizedBox(
-        height: height,
-        child: RouteElevationCanvas(route: route, position: position),
+      padding: EdgeInsets.fromLTRB(
+        compact ? 8 : 11,
+        compact ? 7 : 9,
+        compact ? 8 : 11,
+        compact ? 7 : 9,
+      ),
+      borderRadius: 15,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          // Top hero row: zone-colored lightning bolt + HUGE wattage
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: [
+              Icon(
+                Icons.bolt_rounded,
+                size: compact ? 28 : 34,
+                color: zoneColor,
+              ),
+              const SizedBox(width: 4),
+              Expanded(
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  alignment: Alignment.centerRight,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.baseline,
+                    textBaseline: TextBaseline.alphabetic,
+                    children: [
+                      Text(
+                        '${viewModel.currentPowerW}',
+                        style: TextStyle(
+                          color: Colors.white,
+                          fontSize: compact ? 34 : 42,
+                          fontWeight: FontWeight.w900,
+                          height: 0.95,
+                          fontFeatures: QueimaiTheme.tabularFigures,
+                        ),
+                      ),
+                      const SizedBox(width: 2),
+                      Text(
+                        'W',
+                        style: TextStyle(
+                          color: Colors.white,
+                          fontSize: compact ? 14 : 17,
+                          fontWeight: FontWeight.w900,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
+          SizedBox(height: compact ? 5 : 7),
+          // 6-segment Power Zone bar (active zone stands out with white border)
+          SizedBox(
+            height: compact ? 9 : 11,
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: [
+                for (final zone in PowerZone.values)
+                  Expanded(
+                    flex: switch (zone) {
+                      PowerZone.z1 => 14,
+                      PowerZone.z2 => 20,
+                      PowerZone.z3 => 20,
+                      PowerZone.z4 => 22,
+                      PowerZone.z5 => 12,
+                      PowerZone.z6 => 12,
+                    },
+                    child: AnimatedContainer(
+                      duration: const Duration(milliseconds: 220),
+                      height: activeZone == zone
+                          ? (compact ? 9 : 11)
+                          : (compact ? 6 : 7),
+                      decoration: BoxDecoration(
+                        color: activeZone == zone
+                            ? QueimaiTheme.colorForPowerZone(zone)
+                            : QueimaiTheme.colorForPowerZone(
+                                zone,
+                              ).withValues(alpha: 0.65),
+                        border: activeZone == zone
+                            ? const Border.symmetric(
+                                horizontal: BorderSide(
+                                  color: Colors.white,
+                                  width: 1.5,
+                                ),
+                              )
+                            : null,
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          SizedBox(height: compact ? 6 : 8),
+          // 2×2 Metrics Grid: RPM | BPM  and  AVG | TSS
+          Row(
+            children: [
+              Expanded(
+                child: _FreeRideGridStat(
+                  icon: Icons.autorenew_rounded,
+                  iconColor: Colors.white,
+                  value: '${viewModel.currentCadenceRpm.round()}',
+                  label: 'RPM',
+                  compact: compact,
+                ),
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                child: _FreeRideGridStat(
+                  icon: Icons.favorite_rounded,
+                  iconColor: hrColor,
+                  value: viewModel.currentHeartRateBpm?.toString() ?? '--',
+                  label: 'BPM',
+                  compact: compact,
+                ),
+              ),
+            ],
+          ),
+          SizedBox(height: compact ? 5 : 7),
+          Row(
+            children: [
+              Expanded(
+                child: _FreeRideGridStat(
+                  icon: Icons.bolt_rounded,
+                  iconColor: Colors.white,
+                  value: '${viewModel.avgPowerW}',
+                  label: 'AVG',
+                  compact: compact,
+                ),
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                child: _FreeRideGridStat(
+                  icon: Icons.local_fire_department_rounded,
+                  iconColor: QueimaiTheme.primarySoft,
+                  value: '${viewModel.liveTss}',
+                  label: 'TSS',
+                  compact: compact,
+                ),
+              ),
+            ],
+          ),
+          SizedBox(height: compact ? 5 : 7),
+          Text(
+            footerLabel,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              color: Colors.white,
+              fontSize: compact ? 11.5 : 13,
+              fontWeight: FontWeight.w900,
+              letterSpacing: 0.8,
+              fontFeatures: QueimaiTheme.tabularFigures,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _FreeRideGridStat extends StatelessWidget {
+  const _FreeRideGridStat({
+    required this.icon,
+    required this.iconColor,
+    required this.value,
+    required this.label,
+    required this.compact,
+  });
+
+  final IconData icon;
+  final Color iconColor;
+  final String value;
+  final String label;
+  final bool compact;
+
+  @override
+  Widget build(BuildContext context) {
+    return FittedBox(
+      fit: BoxFit.scaleDown,
+      alignment: Alignment.centerLeft,
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: compact ? 16 : 19, color: iconColor),
+          const SizedBox(width: 5),
+          Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                value,
+                style: TextStyle(
+                  color: Colors.white,
+                  fontSize: compact ? 16 : 19,
+                  fontWeight: FontWeight.w900,
+                  height: 0.98,
+                  fontFeatures: QueimaiTheme.tabularFigures,
+                ),
+              ),
+              Text(
+                label,
+                style: TextStyle(
+                  color: Colors.white70,
+                  fontSize: compact ? 8.5 : 9.5,
+                  fontWeight: FontWeight.w800,
+                  letterSpacing: 0.5,
+                  height: 1.0,
+                ),
+              ),
+            ],
+          ),
+        ],
       ),
     );
   }
@@ -1169,15 +1361,14 @@ class _MiniStageIconBtn extends StatelessWidget {
   }
 }
 
-/// Top-Right compact route position & workout mini-card.
-/// Shows where the rider currently is along the route (`RouteMapCanvas`) and,
-/// when a structured workout is active, displays the live mini workout chart
-/// (`WorkoutChartCanvas`) right underneath.
+/// Top-Right compact route position, elevation gain + profile, and workout
+/// mini-card.
 class _ZwiftTopRightMiniCard extends StatelessWidget {
   const _ZwiftTopRightMiniCard({
     required this.route,
     required this.position,
     required this.loopRoute,
+    required this.elevationGainM,
     required this.workout,
     required this.workoutProgress,
     required this.ftpW,
@@ -1188,6 +1379,7 @@ class _ZwiftTopRightMiniCard extends StatelessWidget {
   final RouteTrack route;
   final RoutePosition position;
   final bool loopRoute;
+  final double elevationGainM;
   final WorkoutPlan? workout;
   final WorkoutProgress? workoutProgress;
   final int ftpW;
@@ -1241,7 +1433,7 @@ class _ZwiftTopRightMiniCard extends StatelessWidget {
           ),
           const SizedBox(height: 4),
           Container(
-            height: compact ? 52 : 70,
+            height: compact ? 44 : 64,
             decoration: BoxDecoration(
               color: QueimaiTheme.surface.withValues(alpha: 0.72),
               borderRadius: BorderRadius.circular(10),
@@ -1287,6 +1479,56 @@ class _ZwiftTopRightMiniCard extends StatelessWidget {
               ),
             ],
           ),
+          // Elevation gain + elevation profile mini-map right below route mini-map
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 5),
+            child: Divider(
+              height: 1,
+              color: Colors.white.withValues(alpha: 0.12),
+            ),
+          ),
+          Row(
+            children: [
+              const Icon(
+                Icons.terrain_rounded,
+                size: 12,
+                color: QueimaiTheme.primarySoft,
+              ),
+              const SizedBox(width: 4),
+              const Expanded(
+                child: Text(
+                  'Altimetria',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: Colors.white,
+                    fontSize: 10,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+              ),
+              Text(
+                '${elevationGainM.round()} m',
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 10.5,
+                  fontWeight: FontWeight.w900,
+                  fontFeatures: QueimaiTheme.tabularFigures,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 3),
+          Container(
+            height: compact ? 26 : 36,
+            padding: const EdgeInsets.fromLTRB(4, 2, 4, 2),
+            decoration: BoxDecoration(
+              color: QueimaiTheme.surface.withValues(alpha: 0.72),
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(color: Colors.white.withValues(alpha: 0.08)),
+            ),
+            child: RouteElevationCanvas(route: route, position: position),
+          ),
           if (hasWorkout) ...[
             Padding(
               padding: const EdgeInsets.symmetric(vertical: 5),
@@ -1330,7 +1572,7 @@ class _ZwiftTopRightMiniCard extends StatelessWidget {
             ),
             const SizedBox(height: 3),
             SizedBox(
-              height: compact ? 30 : 42,
+              height: compact ? 26 : 38,
               child: WorkoutChartCanvas(
                 workout: workout!,
                 ftpW: ftpW,

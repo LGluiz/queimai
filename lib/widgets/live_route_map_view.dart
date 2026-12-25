@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
@@ -90,6 +91,12 @@ class LiveRouteMapView extends StatefulWidget {
 class _LiveRouteMapViewState extends State<LiveRouteMapView>
     with TickerProviderStateMixin {
   final MapController _mapController = MapController();
+  final StreamController<void> _tileResetController =
+      StreamController<void>.broadcast();
+  TileProvider? _tileProvider;
+
+  TileProvider _obtainTileProvider() =>
+      _tileProvider ??= QueimaiMapTiles.createTileProvider();
 
   /// Smoothly interpolates rider distance between 1 Hz telemetry ticks at 60 FPS.
   late final AnimationController _rideAnimController;
@@ -115,7 +122,7 @@ class _LiveRouteMapViewState extends State<LiveRouteMapView>
   bool get _isWidgetTestBinding =>
       WidgetsBinding.instance.runtimeType.toString().contains('Test');
 
-  double get _preferredFollowZoom => 19.0;
+  double get _preferredFollowZoom => 18.0;
 
   EdgeInsets get _fitPadding => EdgeInsets.fromLTRB(
         widget.compact ? 22 : 34,
@@ -204,13 +211,16 @@ class _LiveRouteMapViewState extends State<LiveRouteMapView>
 
     if (widget.mapStyle == LiveMapStyle.vectorOnly) {
       _mapReady = false;
+      _tileProvider = null;
       _cameraTransitionController.stop();
       return;
     }
 
     if (!_mapReady) return;
 
-    if (oldWidget.cameraMode != widget.cameraMode) {
+    if (oldWidget.isExpanded != widget.isExpanded) {
+      _scheduleFullReset();
+    } else if (oldWidget.cameraMode != widget.cameraMode) {
       _animateCameraToCurrentMode();
     } else if (!_rideAnimController.isAnimating &&
         !_cameraTransitionController.isAnimating &&
@@ -226,8 +236,21 @@ class _LiveRouteMapViewState extends State<LiveRouteMapView>
     _rideAnimController.dispose();
     _cameraTransitionController.removeListener(_onCameraTransitionFrame);
     _cameraTransitionController.dispose();
+    _tileResetController.close();
     _mapController.dispose();
     super.dispose();
+  }
+
+  void _scheduleFullReset() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_mapReady || widget.mapStyle == LiveMapStyle.vectorOnly) {
+        return;
+      }
+      _snapCameraOnReady();
+      if (!_tileResetController.isClosed) {
+        _tileResetController.add(null);
+      }
+    });
   }
 
   void _onRideFrame() {
@@ -520,6 +543,9 @@ class _LiveRouteMapViewState extends State<LiveRouteMapView>
         onMapReady: () {
           _mapReady = true;
           _snapCameraOnReady();
+          if (widget.isExpanded) {
+            _scheduleFullReset();
+          }
         },
         onMapEvent: _handleMapEvent,
       ),
@@ -532,9 +558,11 @@ class _LiveRouteMapViewState extends State<LiveRouteMapView>
             child: TileLayer(
               urlTemplate: QueimaiMapTiles.osmUrlTemplate,
               userAgentPackageName: QueimaiMapTiles.userAgentPackageName,
-              maxNativeZoom: 19,
+              tileProvider: _obtainTileProvider(),
+              maxNativeZoom: QueimaiMapTiles.maxNativeZoom,
               keepBuffer: 2,
               panBuffer: 1,
+              reset: _tileResetController.stream,
               evictErrorTileStrategy: EvictErrorTileStrategy.dispose,
               errorTileCallback: (_, _, _) {},
             ),

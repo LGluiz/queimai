@@ -272,6 +272,18 @@ class PedalandoViewModel extends ChangeNotifier {
   int get ftpPercent =>
       perfil.ftpW <= 0 ? 0 : ((_currentPowerW / perfil.ftpW) * 100).round();
 
+  /// Live estimated Training Stress Score (TSS) accumulated in this session.
+  int get liveTss {
+    final ftp = perfil.ftpW;
+    if (ftp <= 0 || _activeSeconds <= 0 || avgPowerW <= 0) return 0;
+    final intensityFactor = avgPowerW / ftp;
+    return ((_activeSeconds / 3600.0) *
+            intensityFactor *
+            intensityFactor *
+            100.0)
+        .round();
+  }
+
   bool get isAutoPausedByZeroPower =>
       _sessionState == RideSessionState.riding && _currentPowerW <= 0;
 
